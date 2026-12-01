@@ -1,19 +1,30 @@
 package zink.io;
 
 // A walk over a tree (STDLIB §4.3): depth-first, each directory before what it holds,
-// starting with the root itself at depth 0. The path buffer holds only the current path:
-// each name is appended and taken off again. One open directory per level, at most 256.
+// starting with the root itself at depth 0. A directory is read whole when the walk goes
+// into it, and closed at once, as Python's os.walk and Go's WalkDir do, so a walk left
+// part-way, by `break` or a return, holds no directory open. The caller's buffer holds the
+// root and a NUL, then each open level's entries, one level's after another's, each a kind
+// byte (1 a directory, 2 a link), the size in 8 bytes, the name and a NUL; then the
+// current path, rebuilt at each step from the root and each level's current name. At most
+// 256 levels.
 public class Walker {
     // Follow symbolic links to directories; a loop is returned with err set to ELOOP.
     public bool followLinks = false;
     public i64 maxDepth = 9223372036854775807;
-    private Dir[..~256] dirs = [];
-    // The path's length before each level's names, and each open directory's identity.
-    private i64[..~256] lens = [];
+    // Per level: where its entries start in buf, the next one to return, where the name of
+    // the one returned last is, and its directory's identity.
+    private i64[..~256] starts = [];
+    private i64[..~256] ats = [];
+    private i64[..~256] names = [];
+    private i64[..~256] nameEnds = [];
     private i64[..~256] devs = [];
     private i64[..~256] inos = [];
+    private i64 rootLen = 0;
+    // Where the current path starts in buf, after the root and the levels' entries.
+    private i64 base = 0;
     private bool started = false;
-    // The last entry returned was a directory that was opened, to go into next.
+    // The last entry returned was a directory that was read, to go into next.
     private bool opened = false;
     private u8[..~]& buf;
 
@@ -23,94 +34,151 @@ public class Walker {
         this.buf = path;
         buf.clear();
         buf.append(root);
+        rootLen = buf.len;
+        buf +> 0;
+        base = buf.len;
+        buf.append(buf[0:rootLen]);
     }
 
     // The next entry: END after the last.
     public mut WalkEntry next() {
         if (!started) {
             started = true;
-            Stat s @err = fs.lstat(buf);
+            Stat s @err = fs.lstat(buf[base:]);
             if (err != 0) {
-                return entry(0, buf.len, false, false, 0, err);
+                return entry(0, false, false, 0, err);
             }
             bool dir = s.isDir || (s.isLink && followLinks && isDirThere());
-            return found(0, 0, dir, s.isLink, s.size);
+            return found(0, dir, s.isLink, s.size);
         }
         opened = false;
-        while (dirs.len > 0) {
-            i64 level = dirs.len - 1;
-            buf.truncate(lens[level]);
-            if (buf.len > 0 && buf[buf.len - 1] != '/') {
-                buf +> '/';
-            }
-            i64 nameAt = buf.len;
-            DirEntry e @end = dirs[level].next(buf);
-            if (end != 0) {
-                @_ = dirs[level].close();
-                @_ = dirs.pop();
-                @_ = lens.pop();
-                @_ = devs.pop();
-                @_ = inos.pop();
+        while (starts.len > 0) {
+            i64 level = starts.len - 1;
+            i64 at = ats[level];
+            // The deepest level's entries end where the path starts.
+            if (at == base) {
+                leave();
                 continue;
             }
-            bool dir = e.isDir || (e.isLink && followLinks && isDirThere());
-            return found(level + 1, nameAt, dir, e.isLink, e.size);
+            u8 kind = buf[at];
+            i64 size = 0;
+            for (i64 k = 8; k >= 1; k--) {
+                size = (size << 8) | (i64) buf[at + k];
+            }
+            i64 nameEnd = at + 9;
+            while (buf[nameEnd] != 0) {
+                nameEnd++;
+            }
+            ats[level] = nameEnd + 1;
+            names[level] = at + 9;
+            nameEnds[level] = nameEnd;
+            rebuild(level + 1);
+            bool link = kind == 2;
+            bool dir = kind == 1 || (link && followLinks && isDirThere());
+            return found(level + 1, dir, link, size);
         }
         buf.clear();
-        return #status.END entry(0, 0, false, false, 0, 0);
+        base = 0;
+        return #status.END entry(0, false, false, 0, 0);
     }
 
     // Don't go into the directory next() just returned.
     public mut void skip() {
         if (opened) {
-            i64 level = dirs.len - 1;
-            @_ = dirs[level].close();
-            @_ = dirs.pop();
-            @_ = lens.pop();
-            @_ = devs.pop();
-            @_ = inos.pop();
+            leave();
+            rebuild(starts.len);
             opened = false;
         }
     }
 
+    // Done with the deepest level: its entries go, and the path with them until rebuilt.
+    private mut void leave() {
+        i64 level = starts.len - 1;
+        buf.truncate(starts[level]);
+        base = starts[level];
+        @_ = starts.pop();
+        @_ = ats.pop();
+        @_ = names.pop();
+        @_ = nameEnds.pop();
+        @_ = devs.pop();
+        @_ = inos.pop();
+    }
+
+    // The path at `depth`: the root, then the current name of each level above it.
+    private mut void rebuild(i64 depth) {
+        buf.truncate(base);
+        buf.append(buf[0:rootLen]);
+        for (i64 k = 0; k < depth; k++) {
+            if (buf.len > base && buf[buf.len - 1] != '/') {
+                buf +> '/';
+            }
+            buf.append(buf[names[k]:nameEnds[k]]);
+        }
+    }
+
     private mut bool isDirThere() {
-        Stat s @err = fs.stat(buf);
+        Stat s @err = fs.stat(buf[base:]);
         return err == 0 && s.isDir;
     }
 
-    // An entry for what `buf` holds now, opening it to go into next when it's a directory.
-    private mut WalkEntry found(i64 depth, i64 nameAt, bool dir, bool link, i64 size) {
+    // An entry for the current path, reading it to go into next when it's a directory.
+    private mut WalkEntry found(i64 depth, bool dir, bool link, i64 size) {
         if (!dir || depth >= maxDepth) {
-            return entry(depth, nameAt, dir, link, size, 0);
+            return entry(depth, dir, link, size, 0);
         }
         i64[.2] id = [0, 0];
-        u8 idErr = cIdent(buf, id);
+        u8 idErr = cIdent(buf[base:], id);
         if (idErr != 0) {
-            return entry(depth, nameAt, dir, link, size, idErr);
+            return entry(depth, dir, link, size, idErr);
         }
         for (i64 k = 0; k < devs.len; k++) {
             if (devs[k] == id[0] && inos[k] == id[1]) {
-                return entry(depth, nameAt, dir, link, size, status.LOOP);
+                return entry(depth, dir, link, size, status.LOOP);
             }
         }
-        if (dirs.len == 256) {
-            return entry(depth, nameAt, dir, link, size, status.NAME_TOO_LONG);
+        if (starts.len == 256) {
+            return entry(depth, dir, link, size, status.NAME_TOO_LONG);
         }
-        Dir d @err = Dir.open(buf);
+        Dir d @err = Dir.open(buf[base:]);
         if (err != 0) {
-            return entry(depth, nameAt, dir, link, size, err);
+            return entry(depth, dir, link, size, err);
         }
-        @_ = dirs +> d;
-        @_ = lens +> buf.len;
+        // Every entry, where the path was, then the directory is closed and the path rebuilt
+        // after them.
+        i64 first = base;
+        buf.truncate(base);
+        while (true) {
+            i64 at = buf.len;
+            for (i64 k = 0; k < 9; k++) {
+                buf +> 0;
+            }
+            DirEntry e @end = d.next(buf);
+            if (end != 0) {
+                buf.truncate(at);
+                break;
+            }
+            buf[at] = e.isDir ? 1 : e.isLink ? 2 : 0;
+            for (i64 k = 1; k <= 8; k++) {
+                buf[at + k] = (u8) ((e.size >> ((k - 1) * 8)) & 255);
+            }
+            buf +> 0;
+        }
+        @_ = d.close();
+        @_ = starts +> first;
+        @_ = ats +> first;
+        @_ = names +> 0;
+        @_ = nameEnds +> 0;
         @_ = devs +> id[0];
         @_ = inos +> id[1];
+        base = buf.len;
+        rebuild(depth);
         opened = true;
-        return entry(depth, nameAt, dir, link, size, 0);
+        return entry(depth, dir, link, size, 0);
     }
 
-    private WalkEntry entry(i64 depth, i64 nameAt, bool dir, bool link, i64 size, u8 err) {
-        string p = buf;
-        string name = depth == 0 ? path.base(p) : p[nameAt:];
+    private WalkEntry entry(i64 depth, bool dir, bool link, i64 size, u8 err) {
+        string p = buf[base:];
+        string name = depth == 0 ? path.base(p) : p[p.len - (nameEnds[depth - 1] - names[depth - 1]):];
         return new WalkEntry(p, name, depth, dir, link, size, err);
     }
 }

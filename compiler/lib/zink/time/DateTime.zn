@@ -126,8 +126,34 @@ public class DateTime {
         return v;
     }
 
-    // RFC 3339 text of the parts the value has.
+    // Whether the fields of the parts it has are in RFC 3339's ranges, as parse checks: a
+    // year of 4 digits and a real date, a time of day with a leap second, and an offset
+    // under a day. A value built by hand may hold anything.
+    private bool inRange() {
+        if ((parts & DATE) != 0) {
+            if (year < 0 || year > 9999 || month < 1 || month > 12 || day < 1) {
+                return false;
+            }
+            if ((i64) day > time.monthDays((i64) year, (i64) month)) {
+                return false;
+            }
+        }
+        if ((parts & TIME) != 0 && (hour > 23 || minute > 59 || second > 60 || nanos > 999999999)) {
+            return false;
+        }
+        if ((parts & OFFSET) != 0 && (offsetMinutes <= -1440 || offsetMinutes >= 1440)) {
+            return false;
+        }
+        return true;
+    }
+
+    // RFC 3339 text of the parts the value has. INVALID, with no text, for fields RFC 3339
+    // can't write, which only a value built by hand has.
     public u8[..~40] iso() {
+        if (!inRange()) {
+            u8[..~40] none = "";
+            return #status.INVALID none;
+        }
         u8[..~12] f = "";
         if (nanos != 0) {
             u32 n = nanos;
@@ -167,14 +193,19 @@ public class DateTime {
         return out;
     }
 
-    // INVALID without a date or an offset.
+    // INVALID without a date or an offset, or with fields out of range; RANGE beyond what a
+    // Timestamp holds, 1677 to 2262.
     public Timestamp toTimestamp() {
-        if ((parts & DATE) == 0 || (parts & OFFSET) == 0) {
+        if ((parts & DATE) == 0 || (parts & OFFSET) == 0 || !inRange()) {
             return #status.INVALID new Timestamp(0);
         }
         i64 days = time.daysFromCivil((i64) year, (i64) month, (i64) day);
-        i64 secs = days *# 86400 + (i64) hour * 3600 + (i64) minute * 60 + (i64) second - (i64) offsetMinutes * 60;
-        return new Timestamp(secs *# 1000000000 +# (i64) nanos);
+        i64 secs = days * 86400 + (i64) hour * 3600 + (i64) minute * 60 + (i64) second - (i64) offsetMinutes * 60;
+        i64 ns @over = secs *# 1000000000 +# (i64) nanos;
+        if (over != 0) {
+            return #status.RANGE new Timestamp(0);
+        }
+        return new Timestamp(ns);
     }
 
     // 1 = Monday … 7 = Sunday, as in ISO 8601.

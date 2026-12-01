@@ -1548,3 +1548,39 @@ fn references_to_function_variables_must_not_outlive_them() {
         "func(i64 => i64) g = (i64 a) => a + 1;\nfunc(i64 => i64)& h = g;\nbump(h);\nprintln(\"${g(1)}\");",
     ));
 }
+
+/// A field that refers to a whole removable array keeps a reference to the array itself,
+/// which no removal ends, so the generated constructor can take one, as an explicit one
+/// could; a reference into its elements still can't outlive a removal through it.
+#[test]
+fn a_field_may_refer_to_a_whole_removable_array() {
+    let holder = "class Holder {\n    i64[..~]& xs;\n}";
+    ok(&main_with(
+        holder,
+        "i64[..~] a = [1, 2];\nHolder h = new Holder(a);\nh.xs +> 3;\n@_ = h.xs ->;\nprintln(\"${a}\");",
+    ));
+    rejects(
+        &main_with(
+            holder,
+            "i64[..~] a = [1, 2];\nHolder h = new Holder(a);\ni64& r = a[0];\nh.xs.clear();\nh.xs +> 777;\nprintln(\"${r}\");",
+        ),
+        "`clear` removes from `a` while `r` may still refer into it",
+    );
+    rejects(
+        "class Holder {\n    i64& x;\n}\nvoid main() {\n    i64[..~] a = [1, 2];\n    Holder h = new Holder(a[0]);\n}\n",
+        "a reference into `a`, which can remove elements, can be kept only in a local variable or a parameter",
+    );
+}
+
+/// Pool links into a static array, its class's own or a script's, compile: linked
+/// directly, through a function's parameters, to the same element, and through `this`
+/// (REFERENCES §7.3). The audit found one refused; none of these is.
+#[test]
+fn pool_links_into_a_static_array_of_their_own_class() {
+    ok(
+        "class N {\n    i64 v;\n    N&<u32 in N.nodes>? next;\n    static N[..>] nodes = [];\n}\nvoid main() {\n    N& a = N.nodes.push(new N(1, null));\n    N& b = N.nodes.push(new N(2, null));\n    a.next .= b;\n    N&? n = a.next;\n    if (n != null) { println(\"${n.v}\"); }\n}\n",
+    );
+    ok(
+        "class N {\n    i64 v;\n    N&<u32 in nodes>? next;\n    mut void toSelf() { next .= this; }\n}\nN[..>] nodes = [];\nvoid attach(N& a, N& b) { a.next .= b; }\nvoid main() {\n    N& a = nodes.push(new N(1, null));\n    N& b = nodes.push(new N(2, null));\n    attach(a, b);\n    attach(nodes[1], nodes[0]);\n    b.next .= b;\n    a.toSelf();\n}\n",
+    );
+}

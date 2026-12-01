@@ -1115,13 +1115,15 @@ impl<'p, 'a> Analysis<'p, 'a> {
         let mut s = Summary::default();
         let keep = |r: &Root| r.var.is_formal() || matches!(r.var, Var::Static(_) | Var::Literal);
         if f.kind == FnKind::DefaultCtor {
-            s.results.push(
-                (0..f.params.len())
-                    .map(|i| Root::of(Var::Formal(i as u32)))
-                    .collect(),
-            );
+            // A field that refers to a whole array, as `i64[..~]& xs`, keeps a reference to
+            // the array itself, which no removal ends (REFERENCES §5.3).
+            let formal = |i: usize| Root {
+                whole: Self::whole_ref(&f.params[i].1),
+                ..Root::of(Var::Formal(i as u32))
+            };
+            s.results.push((0..f.params.len()).map(formal).collect());
             s.stores = (0..f.params.len())
-                .map(|i| (Root::of(Var::Formal(i as u32)), Root::of(Var::This)))
+                .map(|i| (formal(i), Root::of(Var::This)))
                 .collect();
             // Its parameters are the fields set by argument, in order (DESIGN §6.2).
             let c = &self.prog.classes[f.class];

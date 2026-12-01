@@ -235,30 +235,39 @@ public class JsonWriter implements DataWriter {
     }
 
     // A string in quotes, with ", \ and control characters escaped, and everything beyond
-    // ASCII too when asciiOnly is set.
+    // ASCII too when asciiOnly is set. JSON is UTF-8, so a byte that isn't part of a valid
+    // sequence is written as U+FFFD, keeping the output valid, and reported as INVALID.
     private mut void str(string s) {
         out +> '"';
         i64 run = 0;
         i64 i = 0;
         while (i < s.len) {
             u8 c = s[i];
-            if (c >= 0x20 && c != '"' && c != '\\' && (c < 0x80 || !asciiOnly)) {
+            if (c >= 0x20 && c != '"' && c != '\\' && c < 0x80) {
                 i++;
                 continue;
             }
-            out.append(s[run:i]);
             if (c >= 0x80) {
                 i64 n = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+                bool valid = n > 1 && i + n <= s.len && s[i:i + n].isValidUtf8();
+                if (valid && !asciiOnly) {
+                    i += n;
+                    continue;
+                }
+                out.append(s[run:i]);
                 i64 cp = 0xFFFD;
-                if (n > 1 && i + n <= s.len && s[i:i + n].isValidUtf8()) {
+                if (valid) {
                     cp = n == 2 ? (i64) (c & 0x1F) : n == 3 ? (i64) (c & 0x0F) : (i64) (c & 0x07);
                     for (i64 k = i + 1; k < i + n; k++) {
                         cp = (cp << 6) | (i64) (s[k] & 0x3F);
                     }
                 } else {
+                    note(status.INVALID);
                     n = 1;
                 }
-                if (cp >= 0x10000) {
+                if (!asciiOnly) {
+                    out.append("\u{FFFD}");
+                } else if (cp >= 0x10000) {
                     cp -= 0x10000;
                     hexEscape(0xD800 + (cp >> 10));
                     hexEscape(0xDC00 + (cp & 0x3FF));
@@ -267,6 +276,7 @@ public class JsonWriter implements DataWriter {
                 }
                 i += n;
             } else {
+                out.append(s[run:i]);
                 if (c == '"') {
                     out.append("\\\"");
                 } else if (c == '\\') {

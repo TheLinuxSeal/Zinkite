@@ -1,7 +1,8 @@
 package zink.csv;
 
 // Writes CSV (STDLIB §9.1) to the end of a buffer. A field is quoted only when it needs to
-// be: when it holds the separator, a quote, \r or \n, or starts or ends with a space. Rows
+// be: when it holds the separator, a quote, \r or \n, starts or ends with a space, or
+// starts with a byte-order mark, which a reader skips at the start of its input. Rows
 // end in \n, or \r\n with `crlf`. It sets no status.
 public class CsvWriter {
     public u8 separator = ',';
@@ -56,6 +57,9 @@ public class CsvWriter {
 
     private bool needsQuotes(string f) {
         if (f.len > 0 && (f[0] == ' ' || f[f.len - 1] == ' ')) {
+            return true;
+        }
+        if (f.startsWith("\u{feff}")) {
             return true;
         }
         for (u8 c : f) {

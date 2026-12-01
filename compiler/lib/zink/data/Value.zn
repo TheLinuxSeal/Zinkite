@@ -185,11 +185,13 @@ public class Value {
         }
         string t = tree[index].text;
         if (t.len > 0 && t[0] == '-') {
-            i64 n @_ = i64.parse(t);
-            if (n == 0) {
-                return 0;
+            // "-0" is 0; any other negative number is out of range, however long.
+            for (u8 c : t[1:]) {
+                if (c != '0') {
+                    return #status.RANGE 0;
+                }
             }
-            return #status.RANGE 0;
+            return 0;
         }
         return ## u64.parse(t);
     }

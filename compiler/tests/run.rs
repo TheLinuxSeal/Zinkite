@@ -7166,3 +7166,500 @@ fn remove_all_never_follows_a_link() {
         assert_eq!(left, 20, "round {round}: files outside were removed");
     }
 }
+
+// ---------------------------------------------------------------- wrong results (TODO.md)
+
+/// Runs a built program with `input` on its stdin.
+fn exec_input(exe: &std::path::Path, args: &[&str], input: &str) -> Run {
+    use std::io::Write;
+    let mut child = Command::new(exe)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("ran");
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    Run {
+        stdout: String::from_utf8_lossy(&out.stdout).into(),
+        stderr: String::from_utf8_lossy(&out.stderr).into(),
+        code: out.status.code().unwrap_or(-1),
+    }
+}
+
+/// CRC-32's table is a constant: workers first using it together get the right value,
+/// where a table filled on first use raced.
+#[test]
+fn crc32_is_right_from_threads_first_using_it_together() {
+    let r = run(
+        r##"import zink.hash.*;
+import zink.thread.*;
+
+void main() {
+    Worker[..~8] ws = [];
+    for (i64 i = 0; i < 8; i++) {
+        ws +> thread.spawn(() => {
+            u32 c = hash.crc32("The quick brown fox jumps over the lazy dog");
+            if (c != 0x414FA339) {
+                println("wrong: ${c.hex()}");
+            }
+        });
+    }
+    for (Worker& w : ws) {
+        w.join();
+    }
+    println("${hash.crc32("123456789").hex()}");
+}
+"##,
+        &[],
+    );
+    assert_eq!((r.stdout.as_str(), r.code), ("cbf43926\n", 0));
+}
+
+/// A worker that stops the program doesn't lose what the main thread's open files hold:
+/// the flush at exit reaches every thread's (DESIGN §6.4).
+#[test]
+fn a_worker_stopping_the_program_keeps_mains_file_writes() {
+    let d = scratch("worker-stop");
+    let out = d.join("out.txt");
+    let r = run(
+        r##"import zink.io.*;
+import zink.thread.*;
+
+i64 bad(i64 i) {
+    i64[..>] xs = [];
+    return xs[i];
+}
+
+void main(string[.] args) {
+    File f = File.create(args[0]);
+    f.write("main's line\n");
+    Worker w = thread.spawn(() => {
+        i64 v = bad(3);
+    });
+    w.join();
+    println("not reached");
+}
+"##,
+        &[out.to_str().unwrap()],
+    );
+    assert_eq!(r.code, 1, "{}", r.stderr);
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "main's line\n");
+}
+
+/// fs.copy of a file onto itself, through a link or not, is INVALID and changes nothing.
+#[test]
+fn copying_a_file_onto_itself_changes_nothing() {
+    let d = scratch("copy-self");
+    std::fs::write(d.join("a.txt"), "precious\n").unwrap();
+    std::fs::write(d.join("b.txt"), "old b, longer than a\n").unwrap();
+    std::os::unix::fs::symlink("a.txt", d.join("l.txt")).unwrap();
+    std::fs::hard_link(d.join("a.txt"), d.join("h.txt")).unwrap();
+    let r = run(
+        r##"import zink.io.*;
+
+void main(string[.] args) {
+    string d = args[0];
+    u8 same = @fs.copy("${d}/a.txt", "${d}/a.txt");
+    u8 link = @fs.copy("${d}/a.txt", "${d}/l.txt");
+    u8 hard = @fs.copy("${d}/h.txt", "${d}/a.txt");
+    u8 other = @fs.copy("${d}/a.txt", "${d}/b.txt");
+    println("${status.name(same)} ${status.name(link)} ${status.name(hard)} ${status.name(other)}");
+}
+"##,
+        &[d.to_str().unwrap()],
+    );
+    assert_eq!(r.stdout, "INVALID INVALID INVALID OK\n");
+    for f in ["a.txt", "b.txt"] {
+        let text = std::fs::read_to_string(d.join(f)).unwrap();
+        assert_eq!(text, "precious\n", "{f}");
+    }
+}
+
+/// In File.update, a write after a read goes where reading got to, not past what the
+/// read buffered ahead (STDLIB §4.1).
+#[test]
+fn a_write_after_a_read_goes_where_reading_got_to() {
+    let d = scratch("update-write");
+    let f = d.join("u.txt");
+    std::fs::write(&f, "line one\nline two\nline three\n").unwrap();
+    let r = run(
+        r##"import zink.io.*;
+
+void main(string[.] args) {
+    File f = File.update(args[0]);
+    u8[..>] line = [];
+    f.readLine(line);
+    println("read: ${line} at ${f.position()}");
+    f.write("LINE");
+    println("after write at ${f.position()}");
+    line.clear();
+    f.readLine(line);
+    println("then read: ${line}");
+    f.close();
+}
+"##,
+        &[f.to_str().unwrap()],
+    );
+    let want = "read: line one at 9\nafter write at 13\nthen read:  two\n";
+    assert_eq!(r.stdout, want);
+    assert_eq!(
+        std::fs::read_to_string(&f).unwrap(),
+        "line one\nLINE two\nline three\n"
+    );
+}
+
+/// f64.parse takes its grammar, and only it, at any length; f32.parse rounds once.
+#[test]
+fn float_parse_takes_its_grammar_at_any_length() {
+    let r = run(
+        r##"void main() {
+    u8[..>] big = [];
+    big.append("1");
+    for (i64 i = 0; i < 400; i++) {
+        big +> '0';
+    }
+    string[.] cases = ["1.5", "-2e3", "+.5", "5.", "inf", "-INF", "NaN", "0x1p3", "infinity", "nan(123)", " 1", "1 ", "", "-", "1e", ".", "1_0", "1e400"];
+    for (string c : cases) {
+        f64 v @e = f64.parse(c);
+        print("[${c}]=${v}:${status.name(e)} ");
+    }
+    println("");
+    f64 b @eb = f64.parse(big);
+    println("401 digits: ${b} ${status.name(eb)}");
+    f32 x @ex = f32.parse("1.00000005960464477539062501");
+    f32 y @ey = f32.parse("3.4e39");
+    println("f32: ${x == (f32) 1.0000001} ${y} ${status.name(ey)}");
+    (f64 n, string rest) @bad = f64.parsePrefix("2.5px");
+    println("prefix: ${n} ${rest} ${status.name(bad)}");
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "[1.5]=1.5:OK [-2e3]=-2000.0:OK [+.5]=0.5:OK [5.]=5.0:OK [inf]=Infinity:OK [-INF]=-Infinity:OK [NaN]=NaN:OK [0x1p3]=0.0:INVALID [infinity]=0.0:INVALID [nan(123)]=0.0:INVALID [ 1]=0.0:INVALID [1 ]=0.0:INVALID []=0.0:INVALID [-]=0.0:INVALID [1e]=0.0:INVALID [.]=0.0:INVALID [1_0]=0.0:INVALID [1e400]=Infinity:OK \n401 digits: Infinity OK\nf32: true Infinity OK\nprefix: 2.5 px OK\n"
+    );
+}
+
+/// Value.asU64 of a negative number too large for an i64 is RANGE, not -0's 0.
+#[test]
+fn as_u64_of_a_large_negative_number_is_range() {
+    let r = run(
+        r##"import zink.data.*;
+import zink.json.*;
+
+void main() {
+    string text = "[-99999999999999999999, -0, -5, 18446744073709551615, 18446744073709551616, 7]";
+    u8[..>] strings = [];
+    Node[..>] tree = [];
+    JsonParser p = new JsonParser(text);
+    Value v @bad = p.parse(tree, strings);
+    for (i64 i = 0; i < v.len(); i++) {
+        u64 n @e = v.at(i).asU64();
+        print("${n}:${status.name(e)} ");
+    }
+    println("");
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "0:RANGE 0:OK 0:RANGE 18446744073709551615:OK 0:RANGE 7:OK \n"
+    );
+}
+
+/// A Command timeout too long to add to the clock is no limit, rather than one already
+/// past; a short one still kills.
+#[test]
+fn a_command_timeout_too_long_to_add_is_no_limit() {
+    let r = run(
+        r##"import zink.os.*;
+import zink.time.*;
+
+void main() {
+    for (i64 t : [i64.MAX, i64.MAX / 2, 3000000000000000]) {
+        Command c = new Command("sh");
+        c.args(["-c", "sleep 0.2; echo done"]);
+        c.timeout = new Duration(t);
+        u8[..>] out = [];
+        Exit e @err = c.output(out);
+        print("${status.name(err)} ${e.signal} ${out}");
+    }
+    Command s = new Command("sleep");
+    s.arg("5");
+    s.timeout = new Duration(100000000);
+    Exit e2 @err2 = s.run();
+    println("short: ${status.name(err2)} ${e2.signal}");
+    Command l = new Command("sleep");
+    l.arg("0.3");
+    l.timeout = new Duration(i64.MAX);
+    Exit e3 @err3 = l.run();
+    println("inherited: ${status.name(err3)} ${e3.signal}");
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "OK 0 done\nOK 0 done\nOK 0 done\nshort: TIMEOUT 9\ninherited: OK 0\n"
+    );
+}
+
+/// stdin is one stream for every thread: a worker reads the lines main's read left, which
+/// main's buffer had read ahead.
+#[test]
+fn stdin_is_one_stream_for_every_thread() {
+    let exe = build(
+        r##"import zink.io.*;
+import zink.thread.*;
+
+void main() {
+    u8[..>] first = [];
+    stdin.readLine(first);
+    println("main: ${first}");
+    Worker w = thread.spawn(() => {
+        u8[..>] line = [];
+        i64 n = 0;
+        while (true) {
+            line.clear();
+            u8 e = @stdin.readLine(line);
+            if (e) {
+                break;
+            }
+            n++;
+        }
+        println("worker read ${n} lines");
+    });
+    w.join();
+}
+"##,
+    );
+    let r = exec_input(&exe, &[], "one\ntwo\nthree\nfour\n");
+    assert_eq!(r.stdout, "main: one\nworker read 3 lines\n");
+}
+
+/// JsonWriter writes a byte that isn't valid UTF-8 as U+FFFD, so its output stays JSON,
+/// and finish() reports INVALID; CsvWriter quotes a field starting with a byte-order mark,
+/// which a reader would skip at the start of its input.
+#[test]
+fn writers_keep_their_output_readable() {
+    let r = run(
+        r##"import zink.json.*;
+
+void show(bool ascii) {
+    u8[..>] bad = [];
+    bad.append("a\"b\\c\n é 😀 x");
+    bad +> 0xFF;
+    bad.append("y");
+    bad +> 0xC3;
+    u8[..>] out = [];
+    JsonWriter w = new JsonWriter(out);
+    w.asciiOnly = ascii;
+    w.beginArray();
+    w.write("plain é");
+    w.write(bad);
+    w.end();
+    u8 err = @w.finish();
+    println("${out} ${status.name(err)} valid=${out.isValidUtf8()}");
+}
+
+void main() {
+    show(false);
+    show(true);
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "[\"plain é\",\"a\\\"b\\\\c\\n é 😀 x\u{FFFD}y\u{FFFD}\"] INVALID valid=true\n[\"plain \\u00e9\",\"a\\\"b\\\\c\\n \\u00e9 \\ud83d\\ude00 x\\ufffdy\\ufffd\"] INVALID valid=true\n"
+    );
+    let r = run(
+        r##"import zink.csv.*;
+
+void main() {
+    u8[..>] out = [];
+    CsvWriter w = new CsvWriter(out);
+    w.writeRow(["\u{feff}id", "name"]);
+    w.writeRow(["1", "x"]);
+    CsvReader r = new CsvReader(out);
+    u8[..>] strings = [];
+    string[..~16] fields = [];
+    r.next(fields, strings);
+    for (string f : fields) {
+        print("[${f.len} ${f.startsWith("\u{feff}")}]");
+    }
+    println("");
+}
+"##,
+        &[],
+    );
+    assert_eq!(r.stdout, "[5 true][4 false]\n");
+}
+
+/// A walk reads each directory whole and closes it, so walks left part-way hold nothing
+/// open: 2000 of them with 64 descriptors allowed (STDLIB §4.3).
+#[test]
+fn walks_left_part_way_hold_no_directory_open() {
+    let d = scratch("walk-left");
+    let wt = d.join("wt");
+    std::fs::create_dir_all(wt.join("a/b")).unwrap();
+    std::fs::create_dir_all(wt.join("c")).unwrap();
+    std::fs::write(wt.join("a/f1"), "hello\n").unwrap();
+    std::fs::write(wt.join("a/b/f2"), "x\n").unwrap();
+    std::os::unix::fs::symlink("../c", wt.join("a/lc")).unwrap();
+    std::fs::write(wt.join("top"), "").unwrap();
+    let exe = build(
+        r##"import zink.io.*;
+
+void main(string[.] args) {
+    u8[..~] buf = [];
+    Walker w = fs.walk(args[0], buf);
+    i64 n = 0;
+    while (WalkEntry e : w.next()) {
+        n++;
+        println("${e.depth} ${e.isDir} ${e.isLink} ${e.size} ${e.path}");
+    }
+    println("entries: ${n}");
+    // Leaving walks part-way, many times: no descriptors may be left open.
+    for (i64 i = 0; i < 2000; i++) {
+        u8[..~] b2 = [];
+        Walker w2 = fs.walk(args[0], b2);
+        i64 k = 0;
+        while (WalkEntry e : w2.next()) {
+            k++;
+            if (k == 4) {
+                break;
+            }
+        }
+    }
+    File f @err = File.open("${args[0]}/a/f1");
+    println("open after 2000 abandoned walks: ${status.name(err)}");
+}
+"##,
+    );
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg("ulimit -n 64; exec \"$0\" \"$1\"")
+        .arg(&exe)
+        .arg(&wt)
+        .output()
+        .expect("ran");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let w = wt.to_str().unwrap();
+    // Directories' sizes depend on the file system, and the order within a directory is
+    // its own; the depths, kinds and paths aren't.
+    let mut got: Vec<String> = stdout
+        .lines()
+        .map(|l| {
+            let mut f: Vec<String> = l.replace(w, "wt").split(' ').map(String::from).collect();
+            if f.len() == 5 && f[1] == "true" {
+                f[3] = "D".into();
+            }
+            f.join(" ")
+        })
+        .collect();
+    let tail = got.split_off(got.len() - 2);
+    assert_eq!(tail, ["entries: 8", "open after 2000 abandoned walks: OK"]);
+    got.sort();
+    let mut want = vec![
+        "0 true false D wt",
+        "1 false false 0 wt/top",
+        "1 true false D wt/a",
+        "2 true false D wt/a/b",
+        "3 false false 2 wt/a/b/f2",
+        "2 false false 6 wt/a/f1",
+        "2 false true 4 wt/a/lc",
+        "1 true false D wt/c",
+    ];
+    want.sort();
+    assert_eq!(got, want);
+}
+
+/// A worker that ends with a Dir open closes it as a Dir, so its DIR is freed: 3000 such
+/// workers stay small, where each left about 4 KB.
+#[test]
+fn a_worker_ending_with_a_dir_open_frees_it() {
+    let r = run(
+        r##"import zink.io.*;
+import zink.thread.*;
+
+void main() {
+    for (i64 i = 0; i < 3000; i++) {
+        Worker w = thread.spawn(() => {
+            Dir d = Dir.open("/");
+        });
+        w.join();
+    }
+    u8[.] status = File.readAll("/proc/self/status");
+    for (string line : status.lines()) {
+        if (line.startsWith("VmHWM")) {
+            println(line);
+        }
+    }
+}
+"##,
+        &[],
+    );
+    let kb: i64 = r
+        .stdout
+        .trim()
+        .trim_start_matches("VmHWM:")
+        .trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(kb < 8000, "peak {} kB", kb);
+}
+
+/// DateTime fields RFC 3339 can't write, as one built by hand may hold, make iso() and
+/// toTimestamp() INVALID, and a date past 2262 makes toTimestamp() RANGE, rather than
+/// stopping the program inside the library (STDLIB §5.3).
+#[test]
+fn date_time_extremes_fail_with_a_status() {
+    let r = run(
+        r##"import zink.time.*;
+
+void main() {
+    DateTime far @e0 = DateTime.parse("9999-12-31T23:59:59Z");
+    Timestamp t @e1 = far.toTimestamp();
+    println("9999: ${status.name(e0)} ${status.name(e1)} ${t.nanos}");
+    DateTime ok = DateTime.parse("2026-11-30T12:00:00.5+01:00");
+    Timestamp t2 @e2 = ok.toTimestamp();
+    println("2026: ${ok.iso()} ${status.name(e2)} ${t2.nanos}");
+    DateTime wild = new DateTime(-2147483647, 255, 255, 255, 255, 255, 4294967295, -32768, 7);
+    u8[..~40] s @e3 = wild.iso();
+    Timestamp t3 @e4 = wild.toTimestamp();
+    println("wild: [${s}] ${status.name(e3)} ${status.name(e4)}");
+    DateTime leap = DateTime.parse("2016-12-31T23:59:60Z");
+    println("leap: ${leap.iso()}");
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "9999: OK RANGE 0\n2026: 2026-11-30T12:00:00.5+01:00 OK 1796036400500000000\nwild: [] INVALID INVALID\nleap: 2016-12-31T23:59:60Z\n"
+    );
+}
+
+/// `this.next = null` on a link field in a constructor stores the null offset, for a
+/// self-relative link and a pool link alike, rather than C that doesn't compile.
+#[test]
+fn a_constructor_sets_a_link_field_to_null() {
+    for link in ["C&<i32>?", "C&<u32 in cs>?"] {
+        let r = run(
+            &format!(
+                "class C {{\n    i64 v;\n    {link} next;\n    new(i64 v) {{\n        this.v = v;\n        this.next = null;\n    }}\n}}\nC[..>] cs = [];\nvoid main() {{\n    C& a = cs.push(new C(5));\n    C& b = cs.push(new C(6));\n    a.next .= b;\n    C&? n = a.next;\n    C&? m = b.next;\n    if (n != null && m == null) {{\n        println(\"${{n.v}}\");\n    }}\n}}\n"
+            ),
+            &[],
+        );
+        assert_eq!(r.stdout, "6\n", "{}: {}", link, r.stderr);
+    }
+}

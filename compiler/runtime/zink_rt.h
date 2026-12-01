@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/stat.h>
@@ -1264,18 +1265,28 @@ static ZR_UNUSED zr_res_i128 zr_parse_i128(zr_slice s, int64_t base) {
     return r;
 }
 
-static ZR_UNUSED zr_res_f64 zr_parse_f64(zr_slice s) {
+static int64_t zr_num_prefix(zr_slice s, int32_t is_float);
+
+/* f64.parse, and f32.parse with `single` (STDLIB §2.4): a sign, digits, a fraction and an
+ * exponent, or `inf` or `nan` in any case, and nothing else, so not C's hex floats,
+ * `infinity` or `nan(...)`; of any length, rounded once to the type, with strtof for f32. */
+static ZR_UNUSED zr_res_f64 zr_parse_f64(zr_slice s, int32_t single) {
     zr_res_f64 r = {0, 22};
-    char buf[128];
-    if (s.n == 0 || s.n >= (int64_t)sizeof buf) return r;
-    memcpy(buf, s.p, (size_t)s.n);
+    const char *p = (const char *)s.p;
+    int64_t sign = s.n > 0 && (p[0] == '+' || p[0] == '-');
+    int64_t rest = s.n - sign;
+    int word = rest == 3 && (!strncasecmp(p + sign, "inf", 3) || !strncasecmp(p + sign, "nan", 3));
+    if (!word && (s.n == 0 || zr_num_prefix(s, 1) != s.n)) return r;
+    char small[128];
+    char *buf = s.n < (int64_t)sizeof small ? small : (char *)malloc((size_t)s.n + 1);
+    if (!buf) zr_fail("zink runtime", 0, "out of memory for a number's text");
+    memcpy(buf, p, (size_t)s.n);
     buf[s.n] = 0;
-    for (int64_t i = 0; i < s.n; i++) if (zr_space((uint8_t)buf[i])) return r;
     char *end;
-    double v = strtod(buf, &end);
-    if (end != buf + s.n) return r;
-    r.v = v;
-    r.s = 0;
+    r.v = single ? (double)strtof(buf, &end) : strtod(buf, &end);
+    r.s = end == buf + s.n ? 0 : 22;
+    if (r.s) r.v = 0;
+    if (buf != small) free(buf);
     return r;
 }
 
@@ -1403,14 +1414,43 @@ static ZR_UNUSED uint64_t zr_fnv1a(zr_slice s) {
 /* CRC-32 with the IEEE polynomial, reflected, as gzip, zip and zlib compute it. `crc` is
  * the value so far, 0 to start. */
 static ZR_UNUSED uint32_t zr_crc32(uint32_t crc, zr_slice s) {
-    static uint32_t table[256];
-    if (!table[1]) {
-        for (uint32_t i = 0; i < 256; i++) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            table[i] = c;
-        }
-    }
+    /* Entry i is i run through 8 rounds of c = c & 1 ? 0xEDB88320 ^ (c >> 1) : c >> 1. A
+     * constant, since a table filled on first use raced when threads first used it
+     * together. */
+    static const uint32_t table[256] = {
+        0x00000000u, 0x77073096u, 0xEE0E612Cu, 0x990951BAu, 0x076DC419u, 0x706AF48Fu, 0xE963A535u, 0x9E6495A3u,
+        0x0EDB8832u, 0x79DCB8A4u, 0xE0D5E91Eu, 0x97D2D988u, 0x09B64C2Bu, 0x7EB17CBDu, 0xE7B82D07u, 0x90BF1D91u,
+        0x1DB71064u, 0x6AB020F2u, 0xF3B97148u, 0x84BE41DEu, 0x1ADAD47Du, 0x6DDDE4EBu, 0xF4D4B551u, 0x83D385C7u,
+        0x136C9856u, 0x646BA8C0u, 0xFD62F97Au, 0x8A65C9ECu, 0x14015C4Fu, 0x63066CD9u, 0xFA0F3D63u, 0x8D080DF5u,
+        0x3B6E20C8u, 0x4C69105Eu, 0xD56041E4u, 0xA2677172u, 0x3C03E4D1u, 0x4B04D447u, 0xD20D85FDu, 0xA50AB56Bu,
+        0x35B5A8FAu, 0x42B2986Cu, 0xDBBBC9D6u, 0xACBCF940u, 0x32D86CE3u, 0x45DF5C75u, 0xDCD60DCFu, 0xABD13D59u,
+        0x26D930ACu, 0x51DE003Au, 0xC8D75180u, 0xBFD06116u, 0x21B4F4B5u, 0x56B3C423u, 0xCFBA9599u, 0xB8BDA50Fu,
+        0x2802B89Eu, 0x5F058808u, 0xC60CD9B2u, 0xB10BE924u, 0x2F6F7C87u, 0x58684C11u, 0xC1611DABu, 0xB6662D3Du,
+        0x76DC4190u, 0x01DB7106u, 0x98D220BCu, 0xEFD5102Au, 0x71B18589u, 0x06B6B51Fu, 0x9FBFE4A5u, 0xE8B8D433u,
+        0x7807C9A2u, 0x0F00F934u, 0x9609A88Eu, 0xE10E9818u, 0x7F6A0DBBu, 0x086D3D2Du, 0x91646C97u, 0xE6635C01u,
+        0x6B6B51F4u, 0x1C6C6162u, 0x856530D8u, 0xF262004Eu, 0x6C0695EDu, 0x1B01A57Bu, 0x8208F4C1u, 0xF50FC457u,
+        0x65B0D9C6u, 0x12B7E950u, 0x8BBEB8EAu, 0xFCB9887Cu, 0x62DD1DDFu, 0x15DA2D49u, 0x8CD37CF3u, 0xFBD44C65u,
+        0x4DB26158u, 0x3AB551CEu, 0xA3BC0074u, 0xD4BB30E2u, 0x4ADFA541u, 0x3DD895D7u, 0xA4D1C46Du, 0xD3D6F4FBu,
+        0x4369E96Au, 0x346ED9FCu, 0xAD678846u, 0xDA60B8D0u, 0x44042D73u, 0x33031DE5u, 0xAA0A4C5Fu, 0xDD0D7CC9u,
+        0x5005713Cu, 0x270241AAu, 0xBE0B1010u, 0xC90C2086u, 0x5768B525u, 0x206F85B3u, 0xB966D409u, 0xCE61E49Fu,
+        0x5EDEF90Eu, 0x29D9C998u, 0xB0D09822u, 0xC7D7A8B4u, 0x59B33D17u, 0x2EB40D81u, 0xB7BD5C3Bu, 0xC0BA6CADu,
+        0xEDB88320u, 0x9ABFB3B6u, 0x03B6E20Cu, 0x74B1D29Au, 0xEAD54739u, 0x9DD277AFu, 0x04DB2615u, 0x73DC1683u,
+        0xE3630B12u, 0x94643B84u, 0x0D6D6A3Eu, 0x7A6A5AA8u, 0xE40ECF0Bu, 0x9309FF9Du, 0x0A00AE27u, 0x7D079EB1u,
+        0xF00F9344u, 0x8708A3D2u, 0x1E01F268u, 0x6906C2FEu, 0xF762575Du, 0x806567CBu, 0x196C3671u, 0x6E6B06E7u,
+        0xFED41B76u, 0x89D32BE0u, 0x10DA7A5Au, 0x67DD4ACCu, 0xF9B9DF6Fu, 0x8EBEEFF9u, 0x17B7BE43u, 0x60B08ED5u,
+        0xD6D6A3E8u, 0xA1D1937Eu, 0x38D8C2C4u, 0x4FDFF252u, 0xD1BB67F1u, 0xA6BC5767u, 0x3FB506DDu, 0x48B2364Bu,
+        0xD80D2BDAu, 0xAF0A1B4Cu, 0x36034AF6u, 0x41047A60u, 0xDF60EFC3u, 0xA867DF55u, 0x316E8EEFu, 0x4669BE79u,
+        0xCB61B38Cu, 0xBC66831Au, 0x256FD2A0u, 0x5268E236u, 0xCC0C7795u, 0xBB0B4703u, 0x220216B9u, 0x5505262Fu,
+        0xC5BA3BBEu, 0xB2BD0B28u, 0x2BB45A92u, 0x5CB36A04u, 0xC2D7FFA7u, 0xB5D0CF31u, 0x2CD99E8Bu, 0x5BDEAE1Du,
+        0x9B64C2B0u, 0xEC63F226u, 0x756AA39Cu, 0x026D930Au, 0x9C0906A9u, 0xEB0E363Fu, 0x72076785u, 0x05005713u,
+        0x95BF4A82u, 0xE2B87A14u, 0x7BB12BAEu, 0x0CB61B38u, 0x92D28E9Bu, 0xE5D5BE0Du, 0x7CDCEFB7u, 0x0BDBDF21u,
+        0x86D3D2D4u, 0xF1D4E242u, 0x68DDB3F8u, 0x1FDA836Eu, 0x81BE16CDu, 0xF6B9265Bu, 0x6FB077E1u, 0x18B74777u,
+        0x88085AE6u, 0xFF0F6A70u, 0x66063BCAu, 0x11010B5Cu, 0x8F659EFFu, 0xF862AE69u, 0x616BFFD3u, 0x166CCF45u,
+        0xA00AE278u, 0xD70DD2EEu, 0x4E048354u, 0x3903B3C2u, 0xA7672661u, 0xD06016F7u, 0x4969474Du, 0x3E6E77DBu,
+        0xAED16A4Au, 0xD9D65ADCu, 0x40DF0B66u, 0x37D83BF0u, 0xA9BCAE53u, 0xDEBB9EC5u, 0x47B2CF7Fu, 0x30B5FFE9u,
+        0xBDBDF21Cu, 0xCABAC28Au, 0x53B39330u, 0x24B4A3A6u, 0xBAD03605u, 0xCDD70693u, 0x54DE5729u, 0x23D967BFu,
+        0xB3667A2Eu, 0xC4614AB8u, 0x5D681B02u, 0x2A6F2B94u, 0xB40BBE37u, 0xC30C8EA1u, 0x5A05DF1Bu, 0x2D02EF8Du,
+    };
     const uint8_t *p = (const uint8_t *)s.p;
     crc = ~crc;
     for (int64_t i = 0; i < s.n; i++) crc = table[(crc ^ p[i]) & 0xFF] ^ (crc >> 8);
@@ -2044,8 +2084,63 @@ typedef struct { uint8_t *b; size_t pos, len; uint32_t gen; uint8_t open; DIR *d
 static ZR_TLS zr_inbuf *zr_ins;
 static ZR_TLS int zr_nins;
 
+/* With threads, every thread's table is listed, so the flush at exit, which runs in
+ * whichever thread ends the program, writes out the files of them all (DESIGN §6.4,
+ * §12.9). A table's lock is taken by its own thread while it changes the table or a write
+ * buffer, and by that flush while it writes them out; it's recursive, since a write can
+ * end the program. */
+#ifdef ZR_THREADS
+typedef struct zr_ftab {
+    zr_inbuf **ins;
+    int *nins;
+    pthread_mutex_t mu;
+    struct zr_ftab *next;
+} zr_ftab;
+static zr_ftab *zr_ftabs;
+static pthread_mutex_t zr_ftabs_mu = PTHREAD_MUTEX_INITIALIZER;
+static ZR_TLS zr_ftab zr_my_files;
+#define ZR_FILES_LOCK() pthread_mutex_lock(&zr_my_files.mu)
+#define ZR_FILES_UNLOCK() pthread_mutex_unlock(&zr_my_files.mu)
+#else
+#define ZR_FILES_LOCK() ((void)0)
+#define ZR_FILES_UNLOCK() ((void)0)
+#endif
+
+/* At the start of each thread, before it opens anything. */
+static void zr_files_register(void) {
+#ifdef ZR_THREADS
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&zr_my_files.mu, &a);
+    pthread_mutexattr_destroy(&a);
+    zr_my_files.ins = &zr_ins;
+    zr_my_files.nins = &zr_nins;
+    pthread_mutex_lock(&zr_ftabs_mu);
+    zr_my_files.next = zr_ftabs;
+    zr_ftabs = &zr_my_files;
+    pthread_mutex_unlock(&zr_ftabs_mu);
+#endif
+}
+
+/* At the end of a worker, before it closes its files: a flush at exit after this leaves
+ * them to the worker, which writes them out itself. */
+static void zr_files_unregister(void) {
+#ifdef ZR_THREADS
+    pthread_mutex_lock(&zr_ftabs_mu);
+    for (zr_ftab **p = &zr_ftabs; *p; p = &(*p)->next) {
+        if (*p == &zr_my_files) {
+            *p = zr_my_files.next;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&zr_ftabs_mu);
+#endif
+}
+
 static zr_inbuf *zr_in_entry(int fd) {
     if (fd >= zr_nins) {
+        ZR_FILES_LOCK();
         int n = fd + 16;
         zr_inbuf *t = (zr_inbuf *)realloc(zr_ins, (size_t)n * sizeof *t);
         if (!t) zr_fail("zink runtime", 0, "out of memory for an input buffer");
@@ -2053,12 +2148,34 @@ static zr_inbuf *zr_in_entry(int fd) {
         for (int i = zr_nins; i < n; i++) t[i].gen = 1;
         zr_ins = t;
         zr_nins = n;
+        ZR_FILES_UNLOCK();
     }
     return &zr_ins[fd];
 }
 
+/* stdin's read-ahead is the program's, not each thread's, so what one thread read ahead
+ * is there for the next read in any thread (STDLIB §2.1); with threads, a lock keeps each
+ * read of it whole. Only its b, pos and len are used; the rest is in each thread's entry. */
+#ifdef ZR_THREADS
+static zr_inbuf zr_stdin_in;
+static pthread_mutex_t zr_stdin_mu = PTHREAD_MUTEX_INITIALIZER;
+#define ZR_STDIN_LOCK(fd) do { if ((fd) == 0) pthread_mutex_lock(&zr_stdin_mu); } while (0)
+#define ZR_STDIN_UNLOCK(fd) do { if ((fd) == 0) pthread_mutex_unlock(&zr_stdin_mu); } while (0)
+#else
+#define ZR_STDIN_LOCK(fd) ((void)0)
+#define ZR_STDIN_UNLOCK(fd) ((void)0)
+#endif
+
+/* Where a descriptor's read-ahead is: its entry, or for stdin with threads, the shared one. */
+static zr_inbuf *zr_rbuf(int fd) {
+#ifdef ZR_THREADS
+    if (fd == 0) return &zr_stdin_in;
+#endif
+    return zr_in_entry(fd);
+}
+
 static zr_inbuf *zr_in(int fd) {
-    zr_inbuf *in = zr_in_entry(fd);
+    zr_inbuf *in = zr_rbuf(fd);
     if (!in->b && !(in->b = (uint8_t *)malloc(1 << 16))) zr_fail("zink runtime", 0, "out of memory for an input buffer");
     return in;
 }
@@ -2189,46 +2306,91 @@ static uint8_t zr_write_fd(int fd, zr_slice s);
 
 static uint8_t zr_wflush(int fd) {
     if (fd < 0 || fd >= zr_nins || !zr_ins[fd].wn) return 0;
+    ZR_FILES_LOCK();
     zr_inbuf *e = &zr_ins[fd];
     zr_slice s = {e->wb, (int64_t)e->wn};
     e->wn = 0;
-    return zr_write_fd(fd, s);
+    uint8_t r = zr_write_fd(fd, s);
+    ZR_FILES_UNLOCK();
+    return r;
 }
 
 static uint8_t zr_wput(int fd, const void *p, size_t n) {
     zr_inbuf *e = zr_in_entry(fd);
-    if (e->wn + n > ZR_WBUF) {
-        uint8_t s = zr_wflush(fd);
-        if (s) return s;
-    }
-    if (n >= ZR_WBUF) {
+    /* A write goes where reading got to, not past what was read ahead: on a file that can
+     * seek, as File.update's, the offset moves back and what was read ahead is dropped. A
+     * pipe or socket keeps it, since its writes go elsewhere. */
+    zr_inbuf *ra = zr_rbuf(fd);
+    if (ra->pos < ra->len && lseek(fd, (off_t)ra->pos - (off_t)ra->len, SEEK_CUR) >= 0) ra->pos = ra->len = 0;
+    ZR_FILES_LOCK();
+    uint8_t s = 0;
+    if (e->wn + n > ZR_WBUF) s = zr_wflush(fd);
+    if (!s && n >= ZR_WBUF) {
         zr_slice d = {(void *)p, (int64_t)n};
-        return zr_write_fd(fd, d);
+        s = zr_write_fd(fd, d);
+    } else if (!s) {
+        if (!e->wb && !(e->wb = (uint8_t *)malloc(ZR_WBUF))) zr_fail("zink runtime", 0, "out of memory for a write buffer");
+        memcpy(e->wb + e->wn, p, n);
+        e->wn += n;
     }
-    if (!e->wb && !(e->wb = (uint8_t *)malloc(ZR_WBUF))) zr_fail("zink runtime", 0, "out of memory for a write buffer");
-    memcpy(e->wb + e->wn, p, n);
-    e->wn += n;
-    return 0;
+    ZR_FILES_UNLOCK();
+    return s;
 }
 
-/* At exit: what open files still hold. */
+/* What a table's open files still hold, written out. */
+static void zr_wflush_table(zr_inbuf *ins, int nins) {
+    for (int fd = 3; fd < nins; fd++) {
+        zr_inbuf *e = &ins[fd];
+        if (!e->open || !e->wn) continue;
+        zr_slice s = {e->wb, (int64_t)e->wn};
+        e->wn = 0;
+        zr_write_fd(fd, s);
+    }
+}
+
+/* At exit, in the thread that ends the program: every thread's open files. A table whose
+ * thread holds its lock for long, as one blocked writing to a full pipe does, is left
+ * after a moment rather than keep the program from ending. */
 static void zr_wflush_all(void) {
-    for (int fd = 3; fd < zr_nins; fd++)
-        if (zr_ins[fd].open && zr_ins[fd].wn) zr_wflush(fd);
+#ifdef ZR_THREADS
+    pthread_mutex_lock(&zr_ftabs_mu);
+    for (zr_ftab *t = zr_ftabs; t; t = t->next) {
+        struct timespec dl;
+        clock_gettime(CLOCK_REALTIME, &dl);
+        dl.tv_nsec += 200000000;
+        if (dl.tv_nsec >= 1000000000) {
+            dl.tv_sec++;
+            dl.tv_nsec -= 1000000000;
+        }
+        if (pthread_mutex_timedlock(&t->mu, &dl) != 0) continue;
+        zr_wflush_table(*t->ins, *t->nins);
+        pthread_mutex_unlock(&t->mu);
+    }
+    pthread_mutex_unlock(&zr_ftabs_mu);
+#else
+    zr_wflush_table(zr_ins, zr_nins);
+#endif
 }
 
 static ZR_UNUSED uint8_t zr_io_close(int64_t h) {
     int fd = zr_io_fd(h);
     if (fd < 0) return 9;
     if (fd == 1) zr_flush();
+    ZR_FILES_LOCK();
     uint8_t w = zr_wflush(fd);
     zr_inbuf *e = &zr_ins[fd];
-    free(e->b);
+    ZR_STDIN_LOCK(fd);
+    zr_inbuf *ra = zr_rbuf(fd);
+    free(ra->b);
+    ra->b = NULL;
+    ra->pos = ra->len = 0;
+    ZR_STDIN_UNLOCK(fd);
     free(e->wb);
-    e->b = e->wb = NULL;
-    e->pos = e->len = e->wn = 0;
+    e->wb = NULL;
+    e->wn = 0;
     e->open = 0;
     zr_gen_next(e);
+    ZR_FILES_UNLOCK();
     uint8_t c;
     if (fd < 3) c = zr_std_park(fd) < 0 ? zr_errno() : 0;
     else c = close(fd) < 0 && errno != EINTR ? zr_errno() : 0;
@@ -2298,6 +2460,7 @@ static ZR_UNUSED int64_t zr_io_read(int64_t h, zr_vec *v, int64_t max) {
     uint8_t w = zr_wflush(fd);
     if (w) { errno = w; return -1; }
     if (max <= 0) return 0;
+    ZR_STDIN_LOCK(fd);
     zr_inbuf *in = zr_in(fd);
     if (in->pos < in->len) {
         size_t k = in->len - in->pos;
@@ -2305,11 +2468,14 @@ static ZR_UNUSED int64_t zr_io_read(int64_t h, zr_vec *v, int64_t max) {
         memcpy((char *)v->p + v->n, in->b + in->pos, k);
         in->pos += k;
         v->n += (int64_t)k;
+        ZR_STDIN_UNLOCK(fd);
         return (int64_t)k;
     }
     ssize_t r;
     do { r = read(fd, (char *)v->p + v->n, (size_t)max); } while (r < 0 && errno == EINTR);
-    if (r < 0) return -1;
+    int e = errno;
+    ZR_STDIN_UNLOCK(fd);
+    if (r < 0) { errno = e; return -1; }
     v->n += r;
     return r;
 }
@@ -2319,14 +2485,22 @@ static ZR_UNUSED uint8_t zr_io_read_line(int64_t h, zr_vec *v) {
     int fd = zr_io_fd(h);
     if (fd < 0) return 9;
     uint8_t w = zr_wflush(fd);
-    return w ? w : zr_read_line(fd, v);
+    if (w) return w;
+    ZR_STDIN_LOCK(fd);
+    uint8_t s = zr_read_line(fd, v);
+    ZR_STDIN_UNLOCK(fd);
+    return s;
 }
 
 static ZR_UNUSED uint8_t zr_io_read_all(int64_t h, zr_vec *v) {
     int fd = zr_io_fd(h);
     if (fd < 0) return 9;
     uint8_t w = zr_wflush(fd);
-    return w ? w : zr_read_all(fd, v);
+    if (w) return w;
+    ZR_STDIN_LOCK(fd);
+    uint8_t s = zr_read_all(fd, v);
+    ZR_STDIN_UNLOCK(fd);
+    return s;
 }
 
 /* About a File: 0 its size, 1 whether it's a terminal, 2 its position; -1 with errno set. */
@@ -2340,10 +2514,12 @@ static ZR_UNUSED int64_t zr_io_info(int64_t h, int32_t what) {
         case 0: return fstat(fd, &st) < 0 ? -1 : (int64_t)st.st_size;
         case 1: return isatty(fd);
         default: {
+            ZR_STDIN_LOCK(fd);
             off_t at = lseek(fd, 0, SEEK_CUR);
-            if (at < 0) return -1;
             /* Bytes read ahead into the buffer haven't been read by the program yet. */
-            if (fd < zr_nins) at -= (off_t)(zr_ins[fd].len - zr_ins[fd].pos);
+            zr_inbuf *ra = zr_rbuf(fd);
+            if (at >= 0) at -= (off_t)(ra->len - ra->pos);
+            ZR_STDIN_UNLOCK(fd);
             return (int64_t)at;
         }
     }
@@ -2354,8 +2530,12 @@ static ZR_UNUSED uint8_t zr_io_seek(int64_t h, int64_t pos) {
     if (fd < 0) return 9;
     uint8_t w = zr_wflush(fd);
     if (w) return w;
-    zr_ins[fd].pos = zr_ins[fd].len = 0;
-    return lseek(fd, (off_t)pos, SEEK_SET) < 0 ? zr_errno() : 0;
+    ZR_STDIN_LOCK(fd);
+    zr_inbuf *ra = zr_rbuf(fd);
+    ra->pos = ra->len = 0;
+    uint8_t s = lseek(fd, (off_t)pos, SEEK_SET) < 0 ? zr_errno() : 0;
+    ZR_STDIN_UNLOCK(fd);
+    return s;
 }
 
 static ZR_UNUSED uint8_t zr_io_sync(int64_t h) {
@@ -2594,7 +2774,9 @@ static ZR_UNUSED uint8_t zr_fs_remove_tree(zr_slice root) {
 }
 
 /* fs.copy: the contents and the mode, with copy_file_range where the kernel can, and read
- * and write where it can't. IS_DIRECTORY for a directory. */
+ * and write where it can't. IS_DIRECTORY for a directory. INVALID, with nothing changed,
+ * when both name the same file, through a link or not: the target is truncated only once
+ * it's known to be another. */
 static ZR_UNUSED uint8_t zr_fs_copy(zr_slice from, zr_slice to) {
     if (zr_nul(from) || zr_nul(to)) return 22;
     int64_t m = zr_sm();
@@ -2606,8 +2788,11 @@ static ZR_UNUSED uint8_t zr_fs_copy(zr_slice from, zr_slice to) {
     if (in < 0 || fstat(in, &st) < 0) s = zr_errno();
     else if (S_ISDIR(st.st_mode)) s = 21;
     if (!s) {
-        do { out = open(pt, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, st.st_mode & 07777); } while (out < 0 && errno == EINTR);
-        if (out < 0) s = zr_errno();
+        do { out = open(pt, O_WRONLY | O_CREAT | O_CLOEXEC, st.st_mode & 07777); } while (out < 0 && errno == EINTR);
+        struct stat ot;
+        if (out < 0 || fstat(out, &ot) < 0) s = zr_errno();
+        else if (ot.st_dev == st.st_dev && ot.st_ino == st.st_ino) s = 22;
+        else if (ftruncate(out, 0) < 0) s = zr_errno();
     }
     int plain = 0;
 #ifndef SYS_copy_file_range
@@ -2914,7 +3099,10 @@ static ZR_UNUSED uint8_t zr_proc_run(zr_slice argv, zr_slice envs, zr_slice cwd,
         fcntl(ip[1], F_SETFL, fcntl(ip[1], F_GETFL) | O_NONBLOCK);
         if (input.n == 0) { close(ip[1]); ip[1] = -1; }
     }
-    int64_t deadline = timeout > 0 ? zr_time_mono() + timeout : 0, fed = 0;
+    /* A timeout too long to add to the clock is no limit at all, rather than one that has
+     * already passed. */
+    int64_t now = zr_time_mono();
+    int64_t deadline = timeout <= 0 ? 0 : timeout > INT64_MAX - now ? INT64_MAX : now + timeout, fed = 0;
     while (ip[1] >= 0 || op[0] >= 0 || ep[0] >= 0) {
         struct pollfd pf[3];
         int k = 0, wait_ms = -1;
@@ -2924,7 +3112,7 @@ static ZR_UNUSED uint8_t zr_proc_run(zr_slice argv, zr_slice envs, zr_slice cwd,
         if (deadline) {
             int64_t left = deadline - zr_time_mono();
             if (left <= 0) { st = 110; break; }
-            wait_ms = (int)(left / 1000000) + 1;
+            wait_ms = left / 1000000 >= INT32_MAX - 1 ? INT32_MAX : (int)(left / 1000000) + 1;
         }
         int n = poll(pf, (nfds_t)k, wait_ms);
         if (n < 0 && errno == EINTR) continue;
@@ -3258,8 +3446,14 @@ typedef struct { uint8_t (*run)(void *); void *packet; int64_t id; } zr_wstart;
 /* What a thread leaves when it ends: the Files it opened are written out and closed, since
  * no other thread can reach them, and its data stacks go back to the system. */
 static void zr_thread_release(void) {
-    for (int fd = 3; fd < zr_nins; fd++)
-        if (zr_ins[fd].open) zr_io_close(((int64_t)zr_ins[fd].gen << 32) | (int64_t)fd);
+    zr_files_unregister();
+    /* A Dir is closed as one, so its DIR goes too. */
+    for (int fd = 3; fd < zr_nins; fd++) {
+        if (!zr_ins[fd].open) continue;
+        int64_t h = ((int64_t)zr_ins[fd].gen << 32) | (int64_t)fd;
+        if (zr_ins[fd].dir) zr_dir_close(h);
+        else zr_io_close(h);
+    }
     for (int fd = 0; fd < zr_nins; fd++) { free(zr_ins[fd].b); free(zr_ins[fd].wb); }
     free(zr_ins);
     zr_ins = NULL;
@@ -3271,11 +3465,13 @@ static void zr_thread_release(void) {
 static void *zr_thread_main(void *arg) {
     zr_wstart w = *(zr_wstart *)arg;
     free(arg);
+    zr_files_register();
     /* stdin, stdout and stderr are Files in every thread (STDLIB §2.1). */
     for (int fd = 0; fd < 3; fd++) zr_in_entry(fd)->open = 1;
     uint8_t st = w.run(w.packet);
     free(w.packet);
     zr_thread_release();
+    pthread_mutex_destroy(&zr_my_files.mu);
     pthread_mutex_lock(&zr_wk_mu);
     zr_wk[w.id - 1].done = 1;
     zr_wk[w.id - 1].status = st;
@@ -3481,6 +3677,7 @@ static ZR_UNUSED void zr_start(int argc, char **argv) {
             _exit(1);
         }
     }
+    zr_files_register();
     signal(SIGPIPE, SIG_IGN);
     zr_status_tables();
     /* glibc ignores the size unless it's given the buffer too. */

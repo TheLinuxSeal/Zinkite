@@ -307,28 +307,43 @@ println(/* the escaped view */);
 
 ## Wrong results
 
-- [ ] CRC-32's lazy table (`if (!table[1])`, zink_rt.h:1356) races when threads first use
-  it together: 5 wrong CRCs in 1000 runs of 8 workers.
-- [ ] A worker that stops the program loses the main thread's buffered File writes: the
-  atexit flush walks the exiting thread's TLS list.
-- [ ] `fs.copy(a, a)`, or through a link to itself, truncates the file and returns OK
-  (`O_TRUNC` before the read, zink_rt.h:2417).
-- [ ] `File.update`: a write after `readLine` lands at the read-ahead offset (`zr_wput`,
-  2121, doesn't drop the input buffer or seek back).
-- [ ] `f64.parse` rejects text of 128 bytes or more (`char buf[128]`, zink_rt.h:1225), so
+- [x] CRC-32's lazy table (`if (!table[1])`, zink_rt.h:1356) races when threads first use
+  it together: 5 wrong CRCs in 1000 runs of 8 workers. Fixed 2026-11-30: a constant
+  table.
+- [x] A worker that stops the program loses the main thread's buffered File writes: the
+  atexit flush walks the exiting thread's TLS list. Fixed: every thread's table is listed,
+  with a lock its thread takes around write buffers, and the exit flush walks them all.
+- [x] `fs.copy(a, a)`, or through a link to itself, truncates the file and returns OK
+  (`O_TRUNC` before the read, zink_rt.h:2417). Fixed: INVALID when both are the same file
+  (device and inode), which is truncated only once known to be another.
+- [x] `File.update`: a write after `readLine` lands at the read-ahead offset (`zr_wput`,
+  2121, doesn't drop the input buffer or seek back). Fixed: it seeks back and drops it.
+- [x] `f64.parse` rejects text of 128 bytes or more (`char buf[128]`, zink_rt.h:1225), so
   JSON `asF64` of a 401-digit integer is INVALID and `asF64Or` 0.0; it accepts `0x1p3`,
-  `infinity` and `nan(123)`.
-- [ ] `Value.asU64` of "-99999999999999999999" is 0 with OK (lib/zink/data/Value.zn:188
-  takes RANGE's 0 for "-0").
-- [ ] A `Command` timeout near the largest `Duration` overflows `zr_time_mono() + timeout`
-  (zink_rt.h:2700) and kills the child at once with TIMEOUT.
-- [ ] stdin is buffered per thread: after main reads one line, a worker gets END though
-  lines are left.
-- [ ] Smaller: `JsonWriter` writes invalid UTF-8 raw and says OK; `CsvWriter` doesn't quote
+  `infinity` and `nan(123)`. Fixed: the documented grammar is checked first, then any
+  length is parsed; `f32.parse` also rounds once now, with `strtof`.
+- [x] `Value.asU64` of "-99999999999999999999" is 0 with OK (lib/zink/data/Value.zn:188
+  takes RANGE's 0 for "-0"). Fixed: only all zeros after `-` is 0.
+- [x] A `Command` timeout near the largest `Duration` overflows `zr_time_mono() + timeout`
+  (zink_rt.h:2700) and kills the child at once with TIMEOUT. Fixed: the deadline and
+  poll's wait saturate.
+- [x] stdin is buffered per thread: after main reads one line, a worker gets END though
+  lines are left. Fixed: stdin's read-ahead is the program's, with a lock around each
+  read when there are threads.
+- [x] Smaller: `JsonWriter` writes invalid UTF-8 raw and says OK; `CsvWriter` doesn't quote
   a leading U+FEFF, so it's lost on reading back; a `fs.walk` left by `break` leaks its
   directory descriptors; a worker ending with a `Dir` open leaks the `DIR`
   (`zr_thread_release` uses `zr_io_close`); `toTimestamp()` of 9999-12-31 stops on
   overflow even under `@` (DateTime.zn:177); `iso()` of hand-built extreme fields stops
-  (DateTime.zn:144).
-- [ ] Some correct programs are refused: a whole-array `T[..~]&` field, and a static
-  pool-link array that refers to itself.
+  (DateTime.zn:144). Fixed: invalid UTF-8 is written as U+FFFD and reported INVALID; a
+  leading byte-order mark is quoted; a walk reads each directory whole and closes it, so
+  it holds none open between steps; a worker's Dirs are closed as Dirs; `iso()` and
+  `toTimestamp()` are INVALID for fields outside RFC 3339's ranges, and `toTimestamp()`
+  RANGE past 2262.
+- [x] Some correct programs are refused: a whole-array `T[..~]&` field, and a static
+  pool-link array that refers to itself. The field: the default constructor's summary
+  gave its formals no `whole` flag; fixed. The pool links: no variant tried is refused
+  now (a class's own static, links through parameters, to the same element, through
+  `this`), so they're tests instead.
+- [x] Found with that: `this.next = null` on a link field in a constructor gave C that
+  didn't compile (`link_place` had no type for `this`); a bare `next = null` worked.

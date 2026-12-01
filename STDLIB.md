@@ -182,7 +182,7 @@ bool x.isNaN(), bool x.isFinite()     // float types
 - **Floats never fail with `RANGE`.** A value beyond the type's range parses as ±infinity, and one too small as 0, as IEEE 754 rounding and the float casts do (DESIGN §9.1).
 - **`parse` accepts** a sign, then digits, with no spaces and no `_`.
   - Unsigned types take no `-`.
-  - `f64.parse` also takes a fraction, an exponent, `inf` and `nan`.
+  - `f64.parse` also takes a fraction, an exponent, and `inf` and `nan` in any case, but not C's hex floats, `infinity` or `nan(...)`. Text of any length is read, and `f32.parse` rounds once, to `f32`.
 - **`parsePrefix` is for tokenizers**: `(i64 n, string rest) @bad = i64.parsePrefix("42px");` gives 42 and `"px"`.
 - **Floats round-trip.** `f64.parse` rounds correctly, and `${x}` prints the shortest text that parses back to the same value, so `0.1` prints as `0.1`.
 - **Formatting methods** are in DESIGN §4.13: `hex()`, `bin()`, `pad(w)`, `zeroPad(w)`, `fixed(d)`, `utf8()`. The library adds two:
@@ -354,7 +354,8 @@ void File.appendAll(string path, string bytes)
 
 - **`readLine` keeps a last line that has no newline**, and fails with `END` only when nothing at all was left.
 - **`nextLine` is for repeat loops**: `while (string line : stdin.nextLine(buf)) { ... }` reads every line into one reused buffer. Clearing it is allowed, because the previous pass's `line` is gone when the next call runs (REFERENCES §9).
-- **Writes are buffered**, 64 KB at a time, and written when the buffer fills, by `flush`, `sync` and `close`, before a read, a seek or asking the size or position, and at exit, however the program ends. A failed write can show only at one of those. `stdout`'s writes go into C's `stdout` buffer, in order with `print`, and `stderr`'s straight out.
+- **Writes are buffered**, 64 KB at a time, and written when the buffer fills, by `flush`, `sync` and `close`, before a read, a seek or asking the size or position, and at exit, however the program ends. A failed write can show only at one of those.
+- **Reads are buffered too**, so after a read on a `File.update` file, a write goes where reading got to: what was read ahead is dropped and the offset moves back. `stdout`'s writes go into C's `stdout` buffer, in order with `print`, and `stderr`'s straight out.
 - **`writeAll` writes a temporary file next to the target, then renames it over the target.**
   - Another process sees the old contents or the new ones, never half a file.
   - The old file's permissions are kept. The temporary file starts with them, less the umask, so the new contents are never readable by anyone the old ones weren't.
@@ -397,14 +398,15 @@ while (WalkEntry e : w.next()) {
 ```
 
 - **The walk is depth-first**, and each directory comes before its contents. The root itself comes first, at depth 0.
-- **At most 256 levels are open at once**: a directory deeper than that is returned with `err` set to `NAME_TOO_LONG`, and not gone into.
-- **`path` holds only the current path.**
-  - The walker appends each name and removes it again, so the buffer never grows past the deepest path.
+- **At most 256 levels**: a directory deeper than that is returned with `err` set to `NAME_TOO_LONG`, and not gone into.
+- **A directory is read whole when the walk goes into it, and closed at once**, as Python's `os.walk` and Go's `WalkDir` do, so a walk left part-way, by `break` or a `return`, holds no directory open.
+- **`path` holds the walk's state, and `e.path` views the current path at its end.**
+  - Before it, the buffer holds the root and the names still to visit at each open level, so it grows with the directories along the current path.
   - `e.path` is a view into the buffer and stays valid until the next step.
   - Keeping it longer is a compile error under rule R, and the message suggests copying it (`kept.append(e.path)`).
 - **A directory that can't be read is still returned**, with `err` set, and the walk goes on without descending into it.
 - **Symbolic links aren't followed** unless `w.followLinks` is set. When they are, a loop is detected by device and inode, and returned with `err` set to `status.LOOP`.
-- **Fields**: `bool followLinks = false; i64 maxDepth = i64.MAX;`. The walker keeps one open directory per level, in a capped array, so `fs.walk` can return it.
+- **Fields**: `bool followLinks = false; i64 maxDepth = i64.MAX;`. Beyond them the walker keeps only numbers per level, in capped arrays, so `fs.walk` can return it.
 - **`w.skip()` acts on the walker the loop calls**, since the repeat loop names it (DESIGN §9.4). `for (WalkEntry e : w)` is an error that suggests this form.
 
 ### 4.4 File system operations: `fs`
@@ -416,7 +418,7 @@ void fs.remove(string path)              // a file, a link or an empty directory
 void fs.removeAll(string path)           // recursively, never following links, even one put in a directory's place meanwhile; a missing path is success
 void fs.rename(string from, string to)   // atomic; CROSS_DEVICE across file systems
 void fs.move(string from, string to)     // rename, or copy and remove across file systems
-void fs.copy(string from, string to)     // contents and mode; copy_file_range where it can
+void fs.copy(string from, string to)     // contents and mode; copy_file_range where it can; INVALID onto the same file
 void fs.mkdir(string path)               // EXISTS, NOT_FOUND (a missing parent)
 void fs.mkdirAll(string path)            // creates missing parents; an existing directory is success
 void fs.symlink(string target, string link)
@@ -565,8 +567,8 @@ u8[..~32] t.iso()                    // "2026-11-18T09:30:00Z", with fractional 
 ```
 class DateTime { i32 year; u8 month; u8 day; u8 hour; u8 minute; u8 second; u32 nanos; i16 offsetMinutes; u8 parts; }
 DateTime DateTime.parse(string s)    // RFC 3339, plus its date-only and time-only forms; INVALID
-u8[..~40] dt.iso()
-Timestamp dt.toTimestamp()           // INVALID without a date or an offset
+u8[..~40] dt.iso()                   // INVALID for fields RFC 3339 can't write, as one built by hand may have
+Timestamp dt.toTimestamp()           // INVALID without a date or an offset; RANGE outside 1677 to 2262
 u8 dt.weekday()                      // 1 = Monday … 7 = Sunday, as in ISO 8601
 ```
 
@@ -1013,7 +1015,7 @@ w.endRow();
 u8 err = @File.writeAll("out.csv", out);
 ```
 
-- **A field is quoted only when it needs to be**: when it contains the separator, a quote, `\r` or `\n`, or starts or ends with a space.
+- **A field is quoted only when it needs to be**: when it contains the separator, a quote, `\r` or `\n`, starts or ends with a space, or starts with a byte-order mark, which a reader skips at the start of its input.
 - **Rows end in `\n`.** `w.crlf = true` gives RFC 4180's `\r\n`.
 - **`w.separator = '\t'`** writes tab-separated values.
 - **It sets no status** (§1.3, rule 7).
@@ -1322,7 +1324,7 @@ println(out);
 
 - **Fields**: `i64 indent = 0; bool asciiOnly = false;`, and later, with JSON5 and YAML, `bool json5 = false; i64 maxExpansion = 1000000;`.
 - **Misuse is written so the output stays well formed**: a value in an object without a key gets the key `""`, a key with no value gets `null`, and `finish()` closes whatever is open. Writing a second value at the top level puts it on a new line, as JSON Lines does, and is reported too.
-- **Strings are escaped as JSON requires**: `"`, `\` and control characters. `asciiOnly` escapes everything beyond ASCII too.
+- **Strings are escaped as JSON requires**: `"`, `\` and control characters. `asciiOnly` escapes everything beyond ASCII too. A byte that isn't part of valid UTF-8 is written as U+FFFD, so the output stays JSON, and `finish()` reports `INVALID`.
 - **Floats are written in the shortest form that reads back the same** (`0.1`).
 - **`json.write(u8[..>]& out, Value v, i64 indent)`** writes a whole tree in one call (`TYPE`, `FULL`).
 
@@ -1510,7 +1512,8 @@ for (Worker& w : pool) { w.join(); }
 - **A `Worker` is flat**, so it can be put in a queue and joined from any thread, any number of times. A failed spawn's zero value fails `join` with `INVALID`.
 - **A queue is a handle**: copies share the queue, and it lasts for the whole run, so make queues once, not one per message. A queue that is a zero value fails `put`, `get`, `poll` and `limit` with `INVALID`; `close` does nothing to it. `put` never waits.
 - **Failures**: a failure nothing reads in a worker stops the program, with its trail, as in `main`. `@^` in the worker's lambda keeps a failure inside it.
-- **Files**: a worker's own Files are written out and closed when it ends. `stdin`, `stdout` and `stderr` work in every thread, and one thread's `println` is one whole line. Workers still running when `main` returns are stopped with the program, and what their Files hold unwritten is lost: join them first.
+- **Files**: a worker's own Files are written out and closed when it ends. `stdin`, `stdout` and `stderr` work in every thread, and one thread's `println` is one whole line. `stdin` is one stream for them all: a line one thread's read buffered ahead is there for the next read in any thread.
+- **The program ending writes out every thread's Files**, whichever thread ends it, as a failure nothing read in a worker does. Workers still running are stopped with it, so a write one was making may be cut short: join them first.
 - **Later**: variable-size values through queues, and workers that read the parent's arrays in place for kernels over one large array (DESIGN §17).
 
 ### 10.4 Big integers: `zink.bigint`

@@ -477,8 +477,9 @@ impl<'p, 'a> Gen<'p, 'a> {
     fn parse_code(&mut self, p: Prim, s: &str, base: &str, span: Span) -> String {
         let code = if p.is_float() {
             format!(
-                "({{ zr_res_f64 _r = zr_parse_f64({}); {}; }})",
+                "({{ zr_res_f64 _r = zr_parse_f64({}, {}); {}; }})",
                 s,
+                i32::from(p == Prim::F32),
                 if p == Prim::F32 {
                     "(zr_r_float){(float)_r.v, _r.s}"
                 } else {
@@ -7082,7 +7083,12 @@ impl<'p, 'a> Gen<'p, 'a> {
                 Some((slot, LinkKind::Rel(w), nullable, ty))
             }
             E::Member { expr: base, name } => {
-                let bt = self.ty(base);
+                // `this.next`: the class being compiled, which `this` has no recorded type for.
+                let bt = if matches!(strip_paren(base).kind, E::This) {
+                    self.this_class()
+                } else {
+                    self.ty(base)
+                };
                 let Ty::Class(c, cargs) = settle(bt.unref()) else {
                     return None;
                 };
