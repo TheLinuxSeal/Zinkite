@@ -387,7 +387,30 @@ pub enum BoundKind {
     Number,
     Ordered,
     Hashable,
+    /// The number types of one width, integer and float alike: `bits64` is `i64`, `u64`
+    /// and `f64`.
+    Bits8,
+    Bits16,
+    Bits32,
+    Bits64,
+    Bits128,
 }
+
+/// Every number type, narrowest first within each kind.
+pub const NUMBER_PRIMS: [Prim; 12] = [
+    Prim::I8,
+    Prim::I16,
+    Prim::I32,
+    Prim::I64,
+    Prim::I128,
+    Prim::U8,
+    Prim::U16,
+    Prim::U32,
+    Prim::U64,
+    Prim::U128,
+    Prim::F32,
+    Prim::F64,
+];
 
 impl BoundKind {
     pub fn from_name(name: &str) -> Option<BoundKind> {
@@ -399,6 +422,11 @@ impl BoundKind {
             "number" => BoundKind::Number,
             "ordered" => BoundKind::Ordered,
             "hashable" => BoundKind::Hashable,
+            "bits8" => BoundKind::Bits8,
+            "bits16" => BoundKind::Bits16,
+            "bits32" => BoundKind::Bits32,
+            "bits64" => BoundKind::Bits64,
+            "bits128" => BoundKind::Bits128,
             _ => return None,
         })
     }
@@ -412,7 +440,29 @@ impl BoundKind {
             BoundKind::Number => "number",
             BoundKind::Ordered => "ordered",
             BoundKind::Hashable => "hashable",
+            BoundKind::Bits8 => "bits8",
+            BoundKind::Bits16 => "bits16",
+            BoundKind::Bits32 => "bits32",
+            BoundKind::Bits64 => "bits64",
+            BoundKind::Bits128 => "bits128",
         }
+    }
+
+    /// A width bound's width.
+    pub fn width(self) -> Option<u32> {
+        Some(match self {
+            BoundKind::Bits8 => 8,
+            BoundKind::Bits16 => 16,
+            BoundKind::Bits32 => 32,
+            BoundKind::Bits64 => 64,
+            BoundKind::Bits128 => 128,
+            _ => return None,
+        })
+    }
+
+    /// Whether only number types satisfy the bound.
+    pub fn numbers_only(self) -> bool {
+        !matches!(self, BoundKind::Ordered | BoundKind::Hashable)
     }
 
     /// Whether a bound gives every operation of `other`: `int` implies `number`, `ordered`, `hashable`.
@@ -423,7 +473,11 @@ impl BoundKind {
                 Sint | Uint => matches!(other, Int | Number | Ordered | Hashable),
                 Int => matches!(other, Number | Ordered | Hashable),
                 Float => matches!(other, Number | Ordered),
-                Number => other == Ordered,
+                // A width says how wide, not what kind: `bits8` gives what `number` does,
+                // and `bits8 & int` what `int` does.
+                Number | Bits8 | Bits16 | Bits32 | Bits64 | Bits128 => {
+                    matches!(other, Number | Ordered)
+                }
                 Ordered | Hashable => false,
             }
     }
@@ -439,6 +493,9 @@ impl BoundKind {
             Number => p.is_int() || p.is_float(),
             Ordered => true,
             Hashable => p != Prim::F32 && p != Prim::F64,
+            Bits8 | Bits16 | Bits32 | Bits64 | Bits128 => {
+                (p.is_int() || p.is_float()) && self.width() == Some(bits(p))
+            }
         }
     }
 }
@@ -457,6 +514,28 @@ pub struct TParam {
 }
 
 impl TParam {
+    /// The number types the parameter can be, when its bounds allow only numbers: under
+    /// `bits32 & int`, `i32` and `u32`. `None` when it can be something else too.
+    pub fn prims(&self) -> Option<Vec<Prim>> {
+        let builtin: Vec<BoundKind> = self
+            .bounds
+            .iter()
+            .filter_map(|b| match b {
+                Bound::Builtin(k) => Some(*k),
+                Bound::Interface(_) => None,
+            })
+            .collect();
+        if !builtin.iter().any(|k| k.numbers_only()) {
+            return None;
+        }
+        Some(
+            NUMBER_PRIMS
+                .into_iter()
+                .filter(|p| builtin.iter().all(|k| k.admits_prim(*p)))
+                .collect(),
+        )
+    }
+
     pub fn has(&self, k: BoundKind) -> bool {
         self.bounds
             .iter()

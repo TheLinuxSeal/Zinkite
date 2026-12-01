@@ -858,6 +858,25 @@ impl<'a> Program<'a> {
                     out[i].bounds.push(bound);
                 }
             }
+            // `bits8 & float` or `sint & uint`: no number type is both.
+            if out[i].prims().is_some_and(|ps| ps.is_empty()) {
+                let names: Vec<String> = out[i]
+                    .bounds
+                    .iter()
+                    .filter_map(|b| match b {
+                        Bound::Builtin(k) => Some(format!("`{}`", k.name())),
+                        Bound::Interface(_) => None,
+                    })
+                    .collect();
+                self.error(
+                    file,
+                    tp.name.span,
+                    format!(
+                        "no number type is {} at once (DESIGN §10.1)",
+                        names.join(" and ")
+                    ),
+                );
+            }
         }
         out
     }
@@ -1583,6 +1602,13 @@ impl<'a> Program<'a> {
                 let help = match k {
                     BoundKind::Int => "for a type, write `i64` or `i32`",
                     BoundKind::Float => "for a type, write `f64`",
+                    k if k.width().is_some() => match k.width() {
+                        Some(8) => "for a type, write `i8` or `u8`",
+                        Some(16) => "for a type, write `i16` or `u16`",
+                        Some(32) => "for a type, write `i32`, `u32` or `f32`",
+                        Some(64) => "for a type, write `i64`, `u64` or `f64`",
+                        _ => "for a type, write `i128` or `u128`",
+                    },
                     _ => "bounds appear only after `implements` in type parameters",
                 };
                 diags.push(

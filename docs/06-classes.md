@@ -1027,7 +1027,8 @@ what it implements: with `class Cell<T> implements Box<T>`, a `Cell<string>` pas
 A generic body can use only what its type parameters' bounds allow, and it is checked once,
 against them. A bound is written with `implements`, and `&` combines several:
 `<T implements ordered & hashable>`. A bound is an interface, or one of seven built-in
-bounds for the built-in operations
+bounds for the built-in operations, or one of five for widths
+([below](#width-bounds))
 ([DESIGN §10.1](../DESIGN.md#101-built-in-bounds-decided)):
 
 | Bound | Satisfied by | Allows, besides `==` |
@@ -1093,7 +1094,7 @@ void main() {
 - **Bounds aren't types.** `ordered x;` is an error, and `int` and `float` used as types
   suggest `i64` and `f64`.
 - **Only built-in types satisfy the number bounds**: a class can't implement `sint`,
-  `uint`, `int`, `float` or `number`, so classes get no arithmetic operators.
+  `uint`, `int`, `float`, `number` or a width, so classes get no arithmetic operators.
 - **`hashable` is worked out from a class's fields**; a class can't opt in or out. Floats
   aren't `hashable`, since NaN isn't equal to itself. Class keys in a `hashmap` or
   `hashset` aren't compiled yet ([What isn't there yet](15-not-yet.md)).
@@ -1114,11 +1115,73 @@ example.zn:6:5: error: `int` is a generic bound, not a type (DESIGN §10.1)
 help: for a type, write `i64` or `i32`
 ```
 
+### Width bounds
+
+Five bounds say how wide a number is, and not what kind: `bits8`, `bits16`, `bits32`,
+`bits64` and `bits128`. Each takes the integer types of its width, and `bits32` and `bits64`
+take the float too, so `bits64` is `i64`, `u64` or `f64`. `&` with a kind narrows it:
+
+| Bound | Satisfied by |
+|---|---|
+| `bits64` | `i64` `u64` `f64` |
+| `bits64 & int` | `i64` `u64` |
+| `bits64 & sint` | `i64` |
+| `bits64 & float` | `f64` |
+
+A width alone allows what `number` does. What it adds is conversion: a `T` converts
+implicitly to a number type that holds every type `T` can be. Under `bits32 & int`, `T` is
+an `i32` or a `u32`, and an `i64` holds both, so a `T` is an `i64` without a cast, and
+`x + n` with an `i64` `n` is an `i64`. Under `bits32`, `T` can be an `f32` too, and an
+`f64` holds all three:
+
+```java
+<T implements bits32 & int> i64 total(T[:] xs) {
+    i64 sum = 0;
+    for (T x : xs) {
+        sum += x;
+    }
+    return sum;
+}
+
+<T implements bits32 & int> i64 next(T x) {
+    return x + 1i64;
+}
+
+<T implements bits32> f64 half(T x) {
+    f64 d = x;
+    return d / 2.0;
+}
+
+void main() {
+    u32[..>] sizes = [u32.MAX, 1];
+    i32[..>] deltas = [-5, 3];
+    println("${total(sizes)} ${total(deltas)} ${next(u32.MAX)}");
+    println("${half((i32) -7)} ${half(u32.MAX)} ${half((f32) 1.5)}");
+}
+```
+
+```output
+4294967296 -2 4294967296
+-3.5 2147483647.5 0.75
+```
+
+- **The rule is the same for every bound.** Under `int`, `T` can be a `u128`, which no other
+  type holds, so it converts to nothing without a cast; under `bits64 & int`, an `i64`
+  doesn't hold a `u64`, so `return x;` from an `i64` function is an error, "`T` can be u64,
+  and i64 can't hold every value of it".
+- **Literals fit every type `T` can be**, so `bits32 & int` takes 0 to 2,147,483,647.
+- **A width alone isn't `hashable`**, since `bits32` and `bits64` include a float.
+  `bits8 & int` is.
+- **No number type is `bits8` and `float` at once**, so that bound is an error where it's
+  declared.
+- **Overloads can differ in their bound**, and the narrower wins for the types it takes
+  ([Overloading](08-functions.md#overloading)).
+
 ### Literals and casts in generic code
 
 A literal in a generic body must fit every type its bound allows: 0 to 127 under `number`
-and `int`, -128 to 127 under `sint`, 0 to 255 under `uint`, and anything that fits an `f32`
-under `float`. So `T total = 0;` compiles under `number`, and `T k = 1000;` is an error,
+and `int`, -128 to 127 under `sint`, 0 to 255 under `uint`, 0 to 2,147,483,647 under
+`bits32 & int`, and anything that fits an `f32` under `float`. So `T total = 0;` compiles under `number`, and `T k = 1000;` is an error,
 "this literal doesn't fit every type `T` can be".
 
 `(T) x` is a cast when `T` is a type parameter in scope. It is checked in each instance, so

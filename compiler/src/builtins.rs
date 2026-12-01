@@ -236,12 +236,14 @@ pub fn math_fn(name: &str) -> Vec<Sig> {
 
 /// `math.primeFactors`'s result for the T it was called with: room for as many factors as
 /// T has bits, more than any of its values has (2^63 has 63), as `hex()` sizes its text by
-/// its receiver. A type parameter keeps room for 128, the widest.
-pub fn sized_by_width(t: Ty) -> Ty {
+/// its receiver. A type parameter gets the widest type it can be, `widest` bits.
+pub fn sized_by_width(t: Ty, widest: Option<u32>) -> Ty {
     match t {
         Ty::Array(e, mut k) => {
-            if let Ty::Prim(p) = *e {
-                k.size = crate::types::bits(p) as u64;
+            match (&*e, widest) {
+                (Ty::Prim(p), _) => k.size = crate::types::bits(*p) as u64,
+                (Ty::Param(_), Some(w)) => k.size = w as u64,
+                _ => {}
             }
             Ty::Array(e, k)
         }

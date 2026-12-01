@@ -8225,10 +8225,11 @@ void main() {
 }
 
 /// math.primeFactors's array has a slot for each bit of the argument's type, and in a
-/// generic body over `int` room for the widest, 128 (STDLIB §8.1).
+/// generic body room for the widest type the bound allows: 128 under `int`, 32 under
+/// `bits32 & int` (STDLIB §8.1).
 #[test]
 fn prime_factors_are_sized_by_the_types_width() {
-    let text = "<T implements int> i64 count(T n) {\n    var fs = math.primeFactors(n);\n    return fs.len;\n}\nvoid main() {\n    var a = math.primeFactors(360);\n    var b = math.primeFactors((u8) 128);\n    var c = math.primeFactors((u32) 7);\n    var d = math.primeFactors((u128) 9);\n    println(\"${a.len} ${b.len} ${c.len} ${d.len} ${count((u16) 6)}\");\n}\n";
+    let text = "<T implements int> i64 count(T n) {\n    var fs = math.primeFactors(n);\n    return fs.len;\n}\n<T implements bits32 & int> i64 count32(T n) {\n    var fs = math.primeFactors(n);\n    return fs.len;\n}\nvoid main() {\n    var a = math.primeFactors(360);\n    var b = math.primeFactors((u8) 128);\n    var c = math.primeFactors((u32) 7);\n    var d = math.primeFactors((u128) 9);\n    println(\"${a.len} ${b.len} ${c.len} ${d.len} ${count((u16) 6)} ${count32((i32) 12)}\");\n}\n";
     let file = SourceFile::new("prog.zn", text);
     let (_, c) = zink::compile_c(std::slice::from_ref(&file));
     let c = c.expect("compiles to C");
@@ -8238,8 +8239,95 @@ fn prime_factors_are_sized_by_the_types_width() {
         "zcap_uint32_t_32 ",
         "zcap_zr_u128_128 ",
         "zcap_uint16_t_128 ",
+        "zcap_int32_t_32 ",
     ] {
         assert!(c.contains(want), "no {want}");
     }
-    assert_eq!(run(text, &[]).stdout, "6 7 1 2 2\n");
+    assert_eq!(run(text, &[]).stdout, "6 7 1 2 2 3\n");
+}
+
+/// Width bounds (DESIGN §10.1): a `T` under `bits32 & int` widens to `i64` and mixes with
+/// one without wrapping, a `bits32` one widens to `f64`, literals fit every type, and an
+/// overload with a narrower bound wins, except from a generic body, which chose once
+/// against its own bound (DESIGN §6.5).
+#[test]
+fn width_bounds_widen_mix_and_choose_overloads() {
+    let r = run(
+        r##"<T implements bits32 & int> i64 widen(T x) {
+    return x;
+}
+
+<T implements bits32> f64 toF64(T x) {
+    return x;
+}
+
+<T implements bits32 & int> i64 addBig(T x, i64 n) {
+    return x + n;
+}
+
+<T implements bits32 & int> bool below(T x, i64 n) {
+    return x < n;
+}
+
+<T implements bits32 & int> T plusLit(T x) {
+    return x + 100000;
+}
+
+<T implements bits64 & int> T addByte(T x, u8 b) {
+    T t = b;
+    return x + t;
+}
+
+<T implements int> string kind(T x) {
+    return "int";
+}
+
+<T implements bits64 & int> string kind(T x) {
+    return "bits64 & int";
+}
+
+<T implements bits64 & sint> string kind(T x) {
+    return "bits64 & sint";
+}
+
+<T implements int> string viaInt(T x) {
+    return kind(x);
+}
+
+<T implements bits64> T twice(T x) {
+    return x + x;
+}
+
+<T implements bits8 & int> T rem(T x) {
+    return x % 7;
+}
+
+void main() {
+    println("${widen((i32) -5)} ${widen(u32.MAX)} ${widen(i32.MIN)}");
+    println("${toF64((f32) 1.5)} ${toF64((i32) -7)} ${toF64(u32.MAX)}");
+    println("${addBig(u32.MAX, 1)} ${addBig((i32) -1, -1)}");
+    println("${below(u32.MAX, -1)} ${below((i32) -2, -1)} ${below((u32) 3, 4)}");
+    println("${plusLit((u32) 1)} ${plusLit((i32) -1)}");
+    println("${addByte(-300, 255)} ${addByte(u64.MAX - 7, (u8) 7)}");
+    println("${kind(5)} ${kind(5u64)} ${kind((i32) 5)} ${kind((u8) 5)}");
+    println("${viaInt(5)} ${viaInt(5u64)}");
+    println("${twice(1)} ${twice(2u64)} ${twice(2.5)}");
+    println("${rem((u8) 200)} ${rem((i8) -100)}");
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "-5 4294967295 -2147483648\n\
+         1.5 -7.0 4294967295.0\n\
+         4294967296 -2\n\
+         false true true\n\
+         100001 99999\n\
+         -45 18446744073709551615\n\
+         bits64 & sint bits64 & int int int\n\
+         int int\n\
+         2 4 5.0\n\
+         4 -2\n"
+    );
 }

@@ -61,7 +61,7 @@ Left out to stay light: inheritance, exceptions, destructors, reflection, dynami
 | Threads | Workers share no memory, as in Goose: `thread.spawn(() => ...)` copies what the lambda captures, which must be flat, and the program's statics; `queue<T>` values carry flat values between threads | Decided (2026-11-24) | 12.9 |
 | Integer overflow | `+`, `-` and `*` wrap, in every build; `+#`, `-#` and `*#` fail with `RANGE`; division by zero fails with `DOMAIN` | Decided (2026-11-22) | 9.2 |
 | Mixed integer types | Allowed when one type holds every value of the other, and the result has that type; otherwise a cast; comparisons between any two integer types are exact | Decided | 9.2 |
-| Generic bounds | Built in: `sint`, `uint`, `int`, `float`, `number`, `ordered`, `hashable`, combined with `&`; a class is `ordered` by declaring `compareTo` | Decided | 10.1 |
+| Generic bounds | Built in: `sint`, `uint`, `int`, `float`, `number`, `ordered`, `hashable`, and the widths `bits8` to `bits128`, combined with `&`; a class is `ordered` by declaring `compareTo` | Decided | 10.1 |
 | Characters | No `char` type: a code point is a `u32`, and `'a'` is an integer literal (ASCII-only when used as a `u8`) | Decided | 9.1 |
 | Hash maps | Built-in `hashmap<K, V>`: insertion-ordered, entries never move on insert, the index is rebuilt on growth (Python's compact dict) | Decided | 4.14 |
 | Printing | `print` and `println` take text; values are formatted by methods inside `${...}`, such as `${n.hex()}` and `${c.utf8()}` | Decided | 4.13 |
@@ -759,8 +759,9 @@ i64 m @bad2 = i64.parse(s, 16);     // parse(string, i64): base 16
      - last come **other conversions**: an unsigned type to a wider signed one, an integer to a float, a class value to a reference to an interface it implements, and an array to a slice of its elements (§4.10).
   4. The chosen candidate fits every argument at least as well as every other candidate does, and some argument better. If no candidate does, the call is ambiguous: a compile error that lists the candidates and suggests a cast.
   5. A non-generic candidate beats a generic one that fits equally well.
+  6. Of two generic candidates that fit equally well, one whose type parameters take only number types the other's take too, and fewer of them, wins (2026-11-30). So for an `i64`, `<T implements bits64 & int> f(T)` beats `<T implements int> f(T)`, and `<T implements bits64 & sint> f(T)` beats both. Neither of `<T implements bits32> f(T)` and `<T implements int> f(T)` is narrower, since `bits32` takes `f32`, so an `i32` call is ambiguous.
 - **Static types decide**: a `Shape&` argument calls the `Shape&` overload even when it refers to a `Circle`. Dynamic dispatch comes only from interface methods (§6.3).
-- **Overloads must differ in a parameter's type.** Differing only in `&`, `?`, an array parameter's slots, the return type or the parameter names is a compile error, since one call could fit both: `f(Item x)` beside `f(Item& x)` is an error. A slice and an array are different kinds, so `f(string)` beside `f(u8[..>]&)` is allowed, and a buffer argument calls the second, its exact match.
+- **Overloads must differ in a parameter's type**, or, at a type parameter, in the number types its bound takes. Differing only in `&`, `?`, an array parameter's slots, the return type or the parameter names is a compile error, since one call could fit both: `f(Item x)` beside `f(Item& x)` is an error. A slice and an array are different kinds, so `f(string)` beside `f(u8[..>]&)` is allowed, and a buffer argument calls the second, its exact match.
 - **Generic bodies choose once, against their bounds** (§10). An argument of type `T` fits a parameter of type `T`, or a generic parameter whose bound `T` satisfies, but never one overload per number type. So `<T implements number> void emit(JsonWriter& w, T x) { w.write(x); }` is an error: no single `write` takes every `number`.
 - **Lambdas carry their types** (§9.3), so a lambda fits a `func` parameter only when the types are the same, and overloads on function types are chosen like any others.
 - **Overloads should do the same thing for different inputs.** Different behaviour gets a different name, so `sort(less)` and `sortBy(key)` stay apart (`STDLIB.md` §7.1).
@@ -1431,7 +1432,7 @@ enum Color { RED, GREEN, BLUE }
 - **Type arguments are inferred from the arguments** (Decided). Each parameter whose type mentions a type parameter fixes it from its argument, and an array passed where a slice (`T[:]` or `T[:]&`) is expected gives its element type: `summarize(ints)` with an `i64[..>]` gives `T = i64`. A literal takes the type the other arguments fix. A class passed for an interface fixes them through what it implements: a `Cell<string>` passed as `Box<T>&` gives `T = string`. Arguments that fix one type parameter differently, such as `max(a, b)` with a `u8` and a `u32`, are an error; no conversion is applied to make them agree. Explicit type arguments (`f<i64>(x)`) are Open (`GRAMMAR.md` §8).
 
 ### 10.1 Built-in bounds (Decided)
-A generic body can use only what its bounds allow (§10). Seven bounds for the built-in operations are built in. They are used with `implements`, like interfaces, and `&` combines several: `<T implements ordered & hashable>`.
+A generic body can use only what its bounds allow (§10). Seven bounds for the built-in operations are built in, and five for widths (below). They are used with `implements`, like interfaces, and `&` combines several: `<T implements ordered & hashable>`.
 
 | Bound | Satisfied by | Allows, besides `==` |
 |---|---|---|
@@ -1459,9 +1460,35 @@ A generic body can use only what its bounds allow (§10). Seven bounds for the b
 }
 ```
 
-- **Bounds aren't types.** `ordered x;`, `number&` and `int[..>]` are compile errors, and `int` and `float` used as types suggest `i64` and `f64` (§9.1). The names are built in, like `hashmap`: they aren't keywords, but no declaration may reuse them.
-- **Which bounds include which**: `sint` and `uint` are `int`; `int` and `float` are `number`; every `number` is `ordered`, and every `int` is `hashable`. So a value of a `<T implements int>` parameter can be passed where `ordered` or `hashable` is needed.
-- **Only built-in types satisfy the number bounds.** A class can't implement `sint`, `uint`, `int`, `float` or `number`, so user classes get no arithmetic operators.
+**Width bounds** (Decided 2026-11-30) say how wide a number is, and not what kind:
+
+| Bound | Satisfied by |
+|---|---|
+| `bits8` | `i8` `u8` |
+| `bits16` | `i16` `u16` |
+| `bits32` | `i32` `u32` `f32` |
+| `bits64` | `i64` `u64` `f64` |
+| `bits128` | `i128` `u128` |
+
+A width alone allows what `number` does, and `&` with a kind narrows it: `bits64 & int` is `i64` or `u64`, `bits64 & sint` only `i64`, and `bits64 & float` only `f64`. What a width adds is conversion. A `T` converts implicitly to a number type that holds every type `T` can be, and a number type converts to a `T` when every type `T` can be holds it (§9.1). Arithmetic and comparisons mixing the two follow the same rule (§9.2). So under `bits32 & int`, a `T` is an `i64` without a cast, and `x + n` with an `i64` `n` is an `i64`, where `u32.MAX + 1` doesn't wrap:
+
+```
+<T implements bits32 & int> i64 total(T[:] xs) {
+    i64 sum = 0;
+    for (T x : xs) { sum += x; }       // an i32 and a u32 both fit in an i64
+    return sum;
+}
+```
+
+- **The conversion rule holds for every bound**, since it asks only which types `T` can be. Under `int`, `T` can be a `u128`, which no other type holds, so a `T` converts to nothing; under `bits8 & int`, it converts to `i16` and wider, and a `u8` doesn't convert to it, since an `i8` can't hold 255.
+- **Named by width, as `bits64`.** `int64` would read as C's `int64_t`, which is the type `i64`, and not a bound that `u64` and `f64` satisfy too. `64bit` would start with a digit, so it would read as the literal 64 with a suffix. A width includes its float, since `f64` is 64 bits as much as `i64` is, and the kind comes from the bounds that already say it.
+- **A width alone isn't `hashable`**, since `bits32` and `bits64` include a float; `bits8 & int` is. Every width is `number`.
+- **Bounds that no number type satisfies at once**, such as `bits8 & float` or `sint & uint`, are an error where they're declared.
+- **Overloads can differ in a width**, and the narrower wins (§6.5): beside `<T implements int> f(T)`, `<T implements bits64 & int> f(T)` takes the `i64` and `u64` calls. `math.primeFactors` sizes its result by width instead (`STDLIB.md` §8.1).
+
+- **Bounds aren't types.** `ordered x;`, `number&` and `int[..>]` are compile errors, and `int`, `float` and the widths used as types suggest a type: `i64`, `f64`, or for `bits64`, `i64`, `u64` or `f64` (§9.1). The names are built in, like `hashmap`: they aren't keywords, but no declaration may reuse them.
+- **Which bounds include which**: `sint` and `uint` are `int`; `int`, `float` and the widths are `number`; every `number` is `ordered`, and every `int` is `hashable`. So a value of a `<T implements int>` parameter can be passed where `ordered` or `hashable` is needed.
+- **Only built-in types satisfy the number bounds.** A class can't implement `sint`, `uint`, `int`, `float`, `number` or a width, so user classes get no arithmetic operators.
 - **A class implements `ordered` with one method**, `i32 compareTo(C other)`, which returns below 0, 0 or above 0, as `string.compareTo` does. Then `<`, `<=`, `>` and `>=` work on its values everywhere, not only in generic code:
   ```
   class Version implements ordered {
@@ -1480,7 +1507,7 @@ A generic body can use only what its bounds allow (§10). Seven bounds for the b
 - **`hashable` is worked out from the fields** (§4.14). A class can't opt in or out. Floats aren't `hashable`, since NaN isn't equal to itself.
 - **How built-in values are ordered**: numbers by value, `false` before `true`, strings byte by byte (so UTF-8 text sorts by code point), and enums in declaration order. So `a.word < b.word` compares two strings directly.
 - **Floats are `ordered`, and `<` on them stays IEEE 754**: every comparison with NaN is false. `sort`, `min`, `max` and the binary searches (`STDLIB.md` §7.1) use a total order instead, which puts NaN last, so a NaN can't break a sort.
-- **A literal in a generic body must fit every type its bound allows**: 0 to 127 under `number` and `int`, -128 to 127 under `sint`, 0 to 255 under `uint`, and anything that fits an `f32` under `float`. So `T total = 0;` and `x * 2` compile, and `T k = 1000;` doesn't. `(T) 1000` does compile, and is an error only in the instances where 1000 doesn't fit (here `i8` and `u8`).
+- **A literal in a generic body must fit every type its bound allows**: 0 to 127 under `number` and `int`, -128 to 127 under `sint`, 0 to 255 under `uint`, 0 to 2³¹ − 1 under `bits32 & int`, and anything that fits an `f32` under `float`. A float literal needs every type to be a float, as under `float` or `bits64 & float`. So `T total = 0;` and `x * 2` compile, and `T k = 1000;` doesn't. `(T) 1000` does compile, and is an error only in the instances where 1000 doesn't fit (here `i8` and `u8`).
 - **`(T) x` is a cast** when `T` is a type parameter in scope (`GRAMMAR.md` §6).
 
 ---

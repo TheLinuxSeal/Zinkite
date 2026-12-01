@@ -748,10 +748,11 @@ impl<'p, 'a> Checker<'p, 'a> {
         }
         // Overloads must differ in a parameter's type (DESIGN §6.5).
         for (j, mj) in c.methods.iter().enumerate() {
-            if c.methods[..j]
-                .iter()
-                .any(|mi| mi.name == mj.name && self.same_overload(&mi.params, &mj.params))
-            {
+            if c.methods[..j].iter().any(|mi| {
+                mi.name == mj.name
+                    && self.same_overload(&mi.params, &mj.params)
+                    && !differ_in_bounds(&mi.type_params, &mj.type_params, &mi.params)
+            }) {
                 self.err_help(
                     mj.decl.name.span,
                     format!("`{}` is declared twice with the same parameter types", mj.name),
@@ -1080,23 +1081,64 @@ impl<'p, 'a> Checker<'p, 'a> {
         }
     }
 
+    /// Whether a literal fits every type the parameter can be: -128 to 127 under `sint`,
+    /// 0 to 255 under `uint`, 0 to 2^31 - 1 under `bits32 & int`. Floats hold any integer.
     fn lit_fits_param(&self, value: Option<i128>, is_float: bool, tp: &TParam) -> bool {
-        use BoundKind::*;
-        if is_float {
-            return tp.has(Float);
-        }
-        let range = if tp.has(Sint) {
-            (-128, 127)
-        } else if tp.has(Uint) {
-            (0, 255)
-        } else if tp.has(Float) {
-            return true;
-        } else if tp.has(Number) {
-            (0, 127)
-        } else {
+        let Some(ps) = tp.prims() else {
             return false;
         };
-        value.is_none_or(|v| v >= range.0 && v <= range.1)
+        if is_float {
+            return ps.iter().all(|p| p.is_float());
+        }
+        ps.iter()
+            .all(|p| p.is_float() || value.is_none_or(|v| fits(v, *p)))
+    }
+
+    /// The range of integer literals a `T` holds, as the help after a literal that doesn't
+    /// fit says it: "0 to 127 under `int`".
+    fn lit_range(&self, n: &str) -> String {
+        let Some(tp) = self.tparam(n) else {
+            return String::new();
+        };
+        let bounds: Vec<&str> = tp
+            .bounds
+            .iter()
+            .filter_map(|b| match b {
+                Bound::Builtin(k) => Some(k.name()),
+                Bound::Interface(_) => None,
+            })
+            .collect();
+        let ints: Vec<Prim> = tp
+            .prims()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.is_int())
+            .collect();
+        if ints.is_empty() {
+            return format!("`{}` needs a number bound such as `int`", n);
+        }
+        let lo = ints
+            .iter()
+            .map(|&p| {
+                if signed(p) {
+                    -(1i128 << (bits(p) - 1))
+                } else {
+                    0
+                }
+            })
+            .max()
+            .unwrap_or(0);
+        let hi = ints
+            .iter()
+            .map(|&p| u128::MAX >> (128 - bits(p) + u32::from(signed(p))))
+            .min()
+            .unwrap_or(0);
+        format!("{} to {} under `{}`", lo, hi, bounds.join(" & "))
+    }
+
+    /// The number types a type parameter can be, when it can be only numbers (DESIGN §10.1).
+    fn param_prims(&self, n: &str) -> Option<Vec<Prim>> {
+        self.tparam(n)?.prims().filter(|ps| !ps.is_empty())
     }
 
     fn lit_rank(value: Option<i128>, is_char: bool, p: Prim) -> Option<Rank> {
@@ -1164,6 +1206,23 @@ impl<'p, 'a> Checker<'p, 'a> {
                 .filter(|tp| tp.has(BoundKind::Float))
                 .map(|_| Rank::Widen),
             (Prim(a), Prim(b)) => Self::prim_rank(*a, *b),
+            // A `T` converts to a number type that holds every type it can be, and a number
+            // type to a `T` whose every type holds it: under `bits32 & int`, a `T` is an
+            // `i64`, and a `u8` is a `T` (DESIGN §10.1).
+            (Param(n), Prim(p)) => {
+                let mut worst = Rank::Exact;
+                for a in self.param_prims(n)? {
+                    worst = worst.max(Self::prim_rank(a, *p)?);
+                }
+                Some(worst)
+            }
+            (Prim(p), Param(n)) if p.is_int() || p.is_float() => {
+                let mut worst = Rank::Exact;
+                for a in self.param_prims(n)? {
+                    worst = worst.max(Self::prim_rank(*p, a)?);
+                }
+                Some(worst)
+            }
             (Array(e, k), Slice(t) | View(t)) => {
                 (k.sliceable() && self.same(e, t)).then_some(Rank::Other)
             }
@@ -1490,11 +1549,41 @@ impl<'p, 'a> Checker<'p, 'a> {
                 let help = format!("`({}%) x` wraps and `({}|) x` saturates, if that's what you want (DESIGN §9.1)", p.name(), p.name());
                 self.err_help(span, format!("{} doesn't fit in {}", v, p.name()), help)
             }
-            (IntLit { .. } | FloatLit, Param(n)) => self.err_help(
+            (FloatLit, Param(n)) => self.err_help(
                 span,
-                format!("this literal doesn't fit every type `{}` can be", n),
-                "in a generic body, a literal must fit every type the bound allows: 0 to 127 under `number` and `int` (DESIGN §10.1); a cast `(T) x` checks it per instance",
+                format!("this float literal needs `{}` to be a float", n),
+                format!("only `<{} implements float>`, or a width with it, makes every type `{}` can be a float (DESIGN §10.1)", n, n),
             ),
+            (IntLit { .. }, Param(n)) => {
+                let help = format!("in a generic body, a literal must fit every type the bound allows: {} (DESIGN §10.1); a cast `(T) x` checks it per instance", self.lit_range(n));
+                self.err_help(span, format!("this literal doesn't fit every type `{}` can be", n), help)
+            }
+            // Under `bits64 & int`, a `T` may be a `u64`, which an `i64` doesn't hold.
+            (Param(n), Prim(p)) | (Prim(p), Param(n))
+                if (p.is_int() || p.is_float()) && self.param_prims(n).is_some() =>
+            {
+                let ps = self.param_prims(n).unwrap_or_default();
+                let into_t = matches!(to, Param(_));
+                let bad: Vec<&str> = ps
+                    .iter()
+                    .filter(|&&a| {
+                        if into_t { !lossless(*p, a) } else { !lossless(a, *p) }
+                    })
+                    .map(|a| a.name())
+                    .collect();
+                let msg = if into_t {
+                    format!("{} doesn't convert to `{}` implicitly: `{}` can be {}, which can't hold every {}", p.name(), n, n, or_list(&bad), p.name())
+                } else {
+                    let them = if bad.len() > 1 { "those types" } else { "it" };
+                    format!("`{}` doesn't convert to {} implicitly: `{}` can be {}, and {} can't hold every value of {}", n, p.name(), n, or_list(&bad), p.name(), them)
+                };
+                let help = if into_t {
+                    format!("cast it, `({}) x`, which checks the value (DESIGN §9.1)", n)
+                } else {
+                    format!("cast it, `({}) x`, which checks the value, or narrow `{}`'s bound with a width, such as `bits32 & int` (DESIGN §10.1)", p.name(), n)
+                };
+                self.err_help(span, msg, help)
+            }
             (Nullable(inner), _) if self.rank(inner, to).is_some() => {
                 self.err_help(span, "this may be null here", "check `x != null` first, in a local variable (DESIGN §5.1)")
             }
@@ -4650,11 +4739,57 @@ impl<'p, 'a> Checker<'p, 'a> {
                 }
             }
             (Param(n), Param(m)) if n == m => Param(n.clone()),
+            // A `T` with a number type: the one that holds the other, as with two number
+            // types, when the bound says what `T` can be (DESIGN §10.1).
+            (Param(n), Prim(p)) | (Prim(p), Param(n)) if p.is_int() || p.is_float() => {
+                match self.param_prims(n) {
+                    Some(ps) if ps.iter().all(|a| a == p || lossless(*a, *p)) => Prim(*p),
+                    Some(ps) if ps.iter().all(|a| lossless(*p, *a)) => Param(n.clone()),
+                    found => {
+                        let has_width = self.tparam(n).is_some_and(|tp| {
+                            tp.bounds
+                                .iter()
+                                .any(|b| matches!(b, Bound::Builtin(k) if k.width().is_some()))
+                        });
+                        let help = if found.is_some() && !has_width {
+                            format!(
+                                "cast one side, as in `({}) x`, which checks the value; or give `{}` a width, as in `<{} implements bits32 & int>`, whose values an `i64` holds (DESIGN §10.1)",
+                                p.name(),
+                                n,
+                                n
+                            )
+                        } else {
+                            format!(
+                                "cast one side, as in `({}) x`, which checks the value (DESIGN §9.2)",
+                                p.name()
+                            )
+                        };
+                        self.err_help(
+                            span,
+                            format!(
+                                "neither `{}` nor {} holds every value of the other",
+                                n,
+                                p.name()
+                            ),
+                            help,
+                        );
+                        return Unknown;
+                    }
+                }
+            }
             (Param(n), IntLit { value, .. }) | (IntLit { value, .. }, Param(n)) => {
                 if let Some(tp) = self.tparam(n)
                     && !self.lit_fits_param(*value, false, &tp)
                 {
-                    self.err_help(span, format!("this literal doesn't fit every type `{}` can be", n), "in a generic body, a literal must fit every type the bound allows: 0 to 127 under `number` and `int` (DESIGN §10.1)");
+                    let help = format!(
+                        "in a generic body, a literal must fit every type the bound allows: {} (DESIGN §10.1)",
+                        self.lit_range(n)
+                    );
+                    self.err_help(
+                        span,
+                        format!("this literal doesn't fit every type `{}` can be", n),
+                        help,
+                    );
                 }
                 Param(n.clone())
             }
@@ -4827,6 +4962,20 @@ impl<'p, 'a> Checker<'p, 'a> {
                     ))
                 } else {
                     Ok(())
+                }
+            }
+            (Param(n), Prim(p)) | (Prim(p), Param(n)) if p.is_int() || p.is_float() => {
+                let ok = |a: &crate::token::Prim| {
+                    (a.is_int() && p.is_int()) || a == p || lossless(*a, *p) || lossless(*p, *a)
+                };
+                match self.param_prims(n) {
+                    Some(ps) if ps.iter().all(ok) => Ok(()),
+                    Some(_) => Err(format!(
+                        "not every type `{}` can be holds every value of {}, or the other way; cast one side (DESIGN §9.2)",
+                        n,
+                        p.name()
+                    )),
+                    None => bad(),
                 }
             }
             (Param(n), IntLit { value, .. }) | (IntLit { value, .. }, Param(n)) => {
@@ -5442,7 +5591,17 @@ impl<'p, 'a> Checker<'p, 'a> {
                 let t =
                     self.resolve_call(&format!("{}.{}", ns, n), sigs, None, args, span, consumed);
                 if *ns == "math" && n == "primeFactors" {
-                    return builtins::sized_by_width(t);
+                    // In a generic body, the widest type `T` can be: 32 under `bits32 & int`.
+                    let widest = match &t {
+                        Ty::Array(e, _) => match &**e {
+                            Ty::Param(p) => self
+                                .param_prims(p)
+                                .and_then(|ps| ps.into_iter().map(bits).max()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    return builtins::sized_by_width(t, widest);
                 }
                 t
             }
@@ -6243,6 +6402,8 @@ impl<'p, 'a> Checker<'p, 'a> {
         let n = tys.len();
         let arity: Vec<&Sig> = cands.iter().filter(|c| c.params.len() == n).collect();
         let mut fits: Vec<(Sig, Vec<Rank>, bool)> = Vec::new();
+        // Each fit's declaration, before inference filled in its type parameters.
+        let mut decls: Vec<&Sig> = Vec::new();
         let mut first_failure: Option<(Sig, usize)> = None;
         let mut infer_err: Option<String> = None;
         for c in &arity {
@@ -6278,7 +6439,10 @@ impl<'p, 'a> Checker<'p, 'a> {
                 }
             }
             match failed {
-                None => fits.push((sig, ranks, generic)),
+                None => {
+                    fits.push((sig, ranks, generic));
+                    decls.push(c);
+                }
                 Some(i) => {
                     if first_failure.is_none() {
                         first_failure = Some((sig, i));
@@ -6342,7 +6506,7 @@ impl<'p, 'a> Checker<'p, 'a> {
                 return Ty::Unknown;
             }
             1 => fits.pop().expect("one").0,
-            _ => match best(&fits) {
+            _ => match best(&fits, |i, j| narrower(decls[i], decls[j])) {
                 Some(i) => fits.swap_remove(i).0,
                 None => {
                     let list: Vec<String> = fits
@@ -7099,7 +7263,7 @@ impl ClassArgs for Ty {
 }
 
 /// The candidate that fits every argument at least as well as every other, and some better (DESIGN §6.5).
-fn best(fits: &[(Sig, Vec<Rank>, bool)]) -> Option<usize> {
+fn best(fits: &[(Sig, Vec<Rank>, bool)], narrower: impl Fn(usize, usize) -> bool) -> Option<usize> {
     (0..fits.len()).find(|&i| {
         (0..fits.len()).all(|j| {
             if i == j {
@@ -7108,9 +7272,60 @@ fn best(fits: &[(Sig, Vec<Rank>, bool)]) -> Option<usize> {
             let (ri, rj) = (&fits[i].1, &fits[j].1);
             let no_worse = ri.iter().zip(rj).all(|(a, b)| a <= b);
             let better = ri.iter().zip(rj).any(|(a, b)| a < b);
-            no_worse && (better || (!fits[i].2 && fits[j].2))
+            no_worse && (better || (!fits[i].2 && fits[j].2) || narrower(i, j))
         })
     })
+}
+
+/// "a", "a or b", "a, b or c".
+fn or_list(xs: &[&str]) -> String {
+    match xs.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {}", rest.join(", "), last),
+        Some((last, _)) => last.to_string(),
+        None => String::new(),
+    }
+}
+
+/// Whether two overloads with the same parameter types take different number types at a
+/// type parameter: `<T implements int> f(T)` and `<T implements bits64 & int> f(T)`.
+fn differ_in_bounds(a: &[TParam], b: &[TParam], params: &[Ty]) -> bool {
+    params.iter().any(|t| match t.unref() {
+        Ty::Param(n) => {
+            let find = |tps: &[TParam]| {
+                tps.iter()
+                    .find(|tp| tp.name == *n)
+                    .and_then(|tp| tp.prims())
+            };
+            find(a) != find(b)
+        }
+        _ => false,
+    })
+}
+
+/// Whether generic declaration `a` takes fewer number types than `b` and nothing else:
+/// `<T implements bits64 & int> f(T)` beside `<T implements int> f(T)` (DESIGN §6.5).
+fn narrower(a: &Sig, b: &Sig) -> bool {
+    if a.tparams.is_empty() || b.tparams.is_empty() || a.params.len() != b.params.len() {
+        return false;
+    }
+    let prims = |s: &Sig, t: &Ty| match t.unref() {
+        Ty::Param(n) => s.tparams.iter().find(|tp| tp.name == *n)?.prims(),
+        _ => None,
+    };
+    let mut strict = false;
+    for (x, y) in a.params.iter().zip(&b.params) {
+        match (prims(a, x), prims(b, y)) {
+            (Some(px), Some(py)) => {
+                if !px.iter().all(|p| py.contains(p)) {
+                    return false;
+                }
+                strict |= px.len() < py.len();
+            }
+            (None, None) if x == y => {}
+            _ => return false,
+        }
+    }
+    strict
 }
 
 /// Arguments whose type comes from the parameter: `null`, `[...]`, `new(...)`.

@@ -79,7 +79,8 @@ Some words are keywords only in one place, so they can still name variables and 
 after `extern`, and `in` inside a link's angle brackets.
 
 `int` and `float` aren't types but generic bounds, as are `sint`, `uint`, `number`,
-`ordered` and `hashable` ([Classes, interfaces and generics](06-classes.md)). Used as a
+`ordered`, `hashable` and the widths `bits8` to `bits128`
+([Classes, interfaces and generics](06-classes.md)). Used as a
 type, `int` and `float` suggest `i64` and `f64`:
 
 ```java

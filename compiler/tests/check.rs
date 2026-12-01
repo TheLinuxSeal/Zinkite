@@ -370,6 +370,98 @@ fn bounds_are_not_types() {
     rejects(&body("int x = 5;"), "write `i64` or `i32`");
     rejects(&body("float x = 5.0;"), "write `f64`");
     rejects("class number { }\n", "built-in name");
+    rejects(&body("bits64 x = 5;"), "write `i64`, `u64` or `f64`");
+    rejects("class bits32 { }\n", "built-in name");
+}
+
+/// The width bounds, `bits8` to `bits128` (DESIGN §10.1): which types they take, what a
+/// `T` under one converts to, and what they don't allow on their own.
+#[test]
+fn width_bounds() {
+    // Membership, and `&` narrowing it.
+    ok("<T implements bits64> T f(T x) { return x; }\nvoid main() { f(1); f(1u64); f(1.5); }\n");
+    rejects(
+        "<T implements bits64> T f(T x) { return x; }\nvoid main() { f((i32) 1); }\n",
+        "needs a type that is `bits64` for `T`, and i32 isn't",
+    );
+    rejects(
+        "<T implements bits64 & sint> T f(T x) { return x; }\nvoid main() { f(1u64); }\n",
+        "and u64 isn't",
+    );
+    rejects(
+        "<T implements bits8 & float> T f(T x) { return x; }\n",
+        "no number type is `bits8` and `float` at once",
+    );
+    rejects(
+        "<T implements sint & uint> T f(T x) { return x; }\n",
+        "no number type is `sint` and `uint` at once",
+    );
+    // A width gives what `number` does; the kind comes from `int` or `float`.
+    rejects(
+        "<T implements bits8> T f(T x) { return x % 2; }\n",
+        "needs `T` to be `int`",
+    );
+    ok("<T implements bits8 & int> T f(T x) { return x % 2; }\n");
+    rejects(
+        "<T implements bits8> void f(T x) { hashset<T> s = []; }\n",
+        "hashable",
+    );
+    // Conversions: to a type that holds every type T can be, and from one each holds.
+    ok("<T implements bits32 & int> i64 f(T x) { return x; }\n");
+    ok("<T implements bits32> f64 f(T x) { return x; }\n");
+    ok("<T implements bits64 & int> T f(T x, u8 b) { T t = b; return x + t; }\n");
+    rejects(
+        "<T implements bits64 & int> i64 f(T x) { return x; }\n",
+        "`T` can be u64, and i64 can't hold every value of it",
+    );
+    rejects(
+        "<T implements int> i64 f(T x) { return x; }\n",
+        "`T` can be i128, u64 or u128",
+    );
+    rejects(
+        "<T implements bits8 & int> T f(i16 a) { T t = a; return t; }\n",
+        "`T` can be i8 or u8, which can't hold every i16",
+    );
+    // Arithmetic and comparison with a number type follow the same rule.
+    ok(
+        "<T implements bits32 & int> i64 f(T x, i64 n) { i64 y = x + n; y += x; return x < n ? y : n; }\n",
+    );
+    rejects(
+        "<T implements bits32 & int> T f(T x, i32 n) { return x + n; }\n",
+        "neither `T` nor i32 holds every value of the other",
+    );
+    rejects(
+        "<T implements int> T f(T x, i32 n) { return x + n; }\n",
+        "give `T` a width",
+    );
+    // Literals fit every type T can be.
+    ok("<T implements bits32 & int> T f(T x) { return x + 2147483647; }\n");
+    rejects(
+        "<T implements bits32 & int> T f(T x) { return x + 2147483648; }\n",
+        "0 to 2147483647 under `bits32 & int`",
+    );
+    rejects(
+        "<T implements bits64> T f(T x) { return x + 0.5; }\n",
+        "needn't be a float",
+    );
+    ok("<T implements bits64 & float> T f(T x) { return x + 0.5; }\n");
+}
+
+/// Overloads that differ in a width bound, and the narrower winning (DESIGN §6.5).
+#[test]
+fn overloads_by_width() {
+    rejects(
+        "<T implements int> i64 k(T x) { return 1; }\n<T implements int> i64 k(T x) { return 2; }\n",
+        "declared twice with the same parameter types",
+    );
+    ok(
+        "<T implements int> i64 k(T x) { return 1; }\n<T implements bits64 & int> i64 k(T x) { return 2; }\nvoid main() { k(1); k((u8) 1); }\n",
+    );
+    // Neither of `bits32` and `int` takes only types the other does.
+    rejects(
+        "<T implements int> i64 k(T x) { return 1; }\n<T implements bits32> i64 k(T x) { return 2; }\nvoid main() { k((i32) 1); }\n",
+        "the call to `k` is ambiguous",
+    );
 }
 
 // ---------------------------------------------------------------- conditions and statements (DESIGN §9.4)

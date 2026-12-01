@@ -420,6 +420,8 @@ How a call is chosen:
 4. **The chosen candidate** fits every argument at least as well as every other candidate
    does, and some argument better.
 5. **A non-generic candidate beats a generic one** that fits equally well.
+6. **A narrower generic candidate beats a wider one** that fits equally well: one whose
+   type parameters take fewer number types, all of which the other's take too.
 
 So `show(count)` with a `u32` takes `show(u64)`, which keeps it unsigned, over `show(i64)`;
 `show(small)` with an `i32` takes `show(i64)`; and `show(ratio)` takes `show(f64)`. When no
@@ -510,6 +512,43 @@ some number 2.5
 some number 3
 a buffer of 3 bytes
 a view of 5 bytes
+```
+
+- **A narrower bound wins.** Overloads can differ in a type parameter's bound, and the one
+  that takes fewer types wins where both fit
+  ([width bounds](06-classes.md#width-bounds)). A generic body calls the one that fits
+  its own bound, chosen once, whatever its instances are:
+
+```java
+<T implements int> string kind(T x) {
+    return "any integer";
+}
+
+<T implements bits64 & int> string kind(T x) {
+    return "a 64-bit integer";
+}
+
+<T implements bits64 & sint> string kind(T x) {
+    return "an i64";
+}
+
+<T implements int> string viaInt(T x) {
+    return kind(x);
+}
+
+void main() {
+    println(kind(1));
+    println(kind(1u64));
+    println(kind((u8) 1));
+    println(viaInt(1));
+}
+```
+
+```output
+an i64
+a 64-bit integer
+any integer
+any integer
 ```
 
 - **Overloads should do the same thing for different inputs.** Different behavior gets a
