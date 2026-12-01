@@ -111,4 +111,4 @@ The drawing is OpenGL 1.5's fixed pipeline, with a vertex buffer per chunk in
   aim(...)` reads that.
 - **Loading** a world reads its numbers and runs of blocks without checking each step.
   A short or damaged file fails wherever it first reads past the end or misparses, and
-  `u8 bad = @@world.load(data, player);` in `main` catches that failure.
+  `u8 bad = @^world.load(data, player);` in `main` catches that failure.

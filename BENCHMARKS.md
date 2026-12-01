@@ -47,7 +47,7 @@ something different from the other implementations.
 |  |  | array arena + open addressing: 80.2, 935, 4991 |  | arena + open addressing: 97.0, 836, 5602 | open addressing + arena: 82.2, 777, 5601 |
 | **scene** | depth = 12, 14, 16 | links in capped child arrays: 17.4, 129, 906 | pool + inline child refs: 29.9, 123, 925 | unique_ptr children: 31.8, 345, 2752 | Box children: 36.1, 321, 2417 |
 |  |  |  |  | arena + child indices: 20.9, 159, 1040 | arena + child indices: 28.8, 139, 902 |
-| **calc** | N = 100k, 400k, 1.6M | local array + @@: 49.9, 173, 646 | local pool + return from: 46.6, 176, 701 | unique_ptr + exceptions: 183, 702, 2800 | Box + Result: 83.8, 320, 1300 |
+| **calc** | N = 100k, 400k, 1.6M | local array + @^: 49.9, 173, 646 | local pool + return from: 46.6, 176, 701 | unique_ptr + exceptions: 183, 702, 2800 | Box + Result: 83.8, 320, 1300 |
 |  |  | local array + @ and #: 51.5, 159, 626 |  | arena + error codes: 51.9, 194, 766 | arena + Result: 47.4, 171, 687 |
 | **bintrees** | depth = 15, 17, 19 | local array per tree: 20.2, 90.8, 418 | local pool per tree: 21.1, 95.0, 418 | new/delete: 149, 679, 3140 | Box: 145, 695, 3130 |
 |  |  | local array per tree, links: 25.5, 113, 513 |  | vector arena: 32.2, 136, 650 | Vec arena: 28.1, 123, 523 |
@@ -102,7 +102,7 @@ something different from the other implementations.
 |  |  | array arena + open addressing: 9.6, 33.1, 126.9 |  | arena + open addressing: 11.2, 35.1, 131.1 | open addressing + arena: 9.7, 33.2, 126.9 |
 | **scene** | depth = 12, 14, 16 | links in capped child arrays: 6.4, 30.8, 183.8 | pool + inline child refs: 6.6, 30.3, 179.6 | unique_ptr children: 9.9, 42.5, 246.5 | Box children: 8.3, 41.7, 249.8 |
 |  |  |  |  | arena + child indices: 10.6, 33.1, 243.1 | arena + child indices: 6.6, 31.1, 184.1 |
-| **calc** | N = 100k, 400k, 1.6M | local array + @@: 1.7, 1.6, 1.7 | local pool + return from: 1.9, 1.9, 1.9 | unique_ptr + exceptions: 3.9, 3.8, 3.9 | Box + Result: 2.0, 2.0, 2.0 |
+| **calc** | N = 100k, 400k, 1.6M | local array + @^: 1.7, 1.6, 1.7 | local pool + return from: 1.9, 1.9, 1.9 | unique_ptr + exceptions: 3.9, 3.8, 3.9 | Box + Result: 2.0, 2.0, 2.0 |
 |  |  | local array + @ and #: 1.7, 1.7, 1.7 |  | arena + error codes: 3.7, 3.7, 3.7 | arena + Result: 2.0, 2.0, 2.0 |
 | **bintrees** | depth = 15, 17, 19 | local array per tree: 4.8, 13.8, 49.8 | local pool per tree: 3.5, 8.0, 25.9 | new/delete: 7.7, 19.8, 67.7 | Box: 6.1, 18.0, 66.2 |
 |  |  | local array per tree, links: 3.1, 7.7, 25.7 |  | vector arena: 5.3, 11.3, 35.3 | Vec arena: 3.5, 8.0, 26.1 |

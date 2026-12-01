@@ -776,7 +776,7 @@ void main() {
 example.zn:2:22: error: `status.ESRCH` isn't a status code
 ```
 
-- **`@@` on a variable-size record built in place** (not built), as `Item it @@bad =
+- **`@^` on a variable-size record built in place** (not built), as `Item it @^bad =
   make(...)` where `Item` has a `u8[.]` field. `Item it @bad = make(...);` works, so read
   the status with `@` where the call is.
 - **A stop on stack overflow** (not built, [DESIGN

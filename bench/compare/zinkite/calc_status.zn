@@ -1,8 +1,8 @@
 // calc.zn with the error passed up explicitly: every call that can fail is read
 // with `@` and its status returned with `#`, frame by frame, as C++ error codes and
 // Rust's `Result` with `?` do, and the division checks for zero itself. There is no
-// `@@` and no setjmp. Compare with calc.zn, which lets the failure go unread and
-// abandons the input at one `@@`.
+// `@^` and no setjmp. Compare with calc.zn, which lets the failure go unread and
+// abandons the input at one `@^`.
 
 i64 N = 250000;                          // BENCH_N
 

@@ -365,9 +365,9 @@ example.zn:11: `parse` failed with INVALID, and nothing read its status
     `parse` returned it at example.zn:4
 ```
 
-### `@@` in a worker
+### `@^` in a worker
 
-A worker that should survive failures in its work puts `@@` around each piece of it, so a
+A worker that should survive failures in its work puts `@^` around each piece of it, so a
 bad job fails that job only:
 
 ```java
@@ -394,7 +394,7 @@ void main() {
     queue<Answer> answers = [];
     Worker w = thread.spawn(() => {
         while (Job j : jobs.get()) {
-            i64 v @@err = compute(j);
+            i64 v @^err = compute(j);
             answers.put(new Answer(j.id, v, err));
         }
     });
@@ -966,7 +966,7 @@ $ zink run -O examples/hashtree.zn -j 4 compiler/lib/zink/thread
 ## How it works
 
 A program that imports `zink.thread` is compiled with the runtime's per-thread state, its
-data stacks, scratch stack, failure trail, `@@` records and open Files, and the program's
+data stacks, scratch stack, failure trail, `@^` records and open Files, and the program's
 statics, all thread-local, so each worker is the program over again. A spawned lambda
 becomes a C function given a packet that the spawning thread filled with its captures' bytes
 and the statics', which it unpacks into its own. Workers are detached POSIX threads with a

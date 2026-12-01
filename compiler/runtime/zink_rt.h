@@ -29,7 +29,7 @@
 #define ZR_UNUSED __attribute__((unused))
 
 /* Threads (STDLIB §10.3). A program that imports zink.thread is compiled with ZR_THREADS:
- * each thread then has data stacks, a scratch stack, a failure trail, `@@` records and
+ * each thread then has data stacks, a scratch stack, a failure trail, `@^` records and
  * open Files of its own, as if it were a program of its own, and output and the
  * environment are locked. A program that doesn't is compiled as before. */
 /* ThreadSanitizer doesn't model flockfile, which guards stdout's buffer; built with it,
@@ -212,7 +212,7 @@ static ZR_UNUSED uint64_t zr_trail_claim(void) {
     return g;
 }
 
-/* `@@@t` (DESIGN §7.3): how many entries the trail of a failure with status `st`, read at
+/* `@*t` (DESIGN §7.3): how many entries the trail of a failure with status `st`, read at
  * `s`, has for `t`, after `zr_trail_item` gives them. `*g` is the trail the reader claimed;
  * a failure that added to none, from the library or from a check in the expression itself,
  * starts one where it's read. */
@@ -260,8 +260,8 @@ static void zr_trail_print(int64_t upto, uint8_t st) {
     }
 }
 
-/* ---- `@@` (DESIGN §7.6): a failure nothing reads jumps to the innermost one, through the
- * defers of the functions it abandons. Each `@@`, and each defer while one is active, is a
+/* ---- `@^` (DESIGN §7.6): a failure nothing reads jumps to the innermost one, through the
+ * defers of the functions it abandons. Each `@^`, and each defer while one is active, is a
  * record on this stack. */
 typedef struct zr_catch { struct zr_catch *prev; char *scratch; jmp_buf jb; uint8_t st; } zr_catch;
 static ZR_TLS zr_catch *zr_catch_top;
@@ -292,7 +292,7 @@ static ZR_NORETURN ZR_UNUSED void zr_abandon_on(uint8_t st) {
     zr_fail("zink runtime", 0, "an abandoned call has nowhere to go");
 }
 
-/* A check failed and nothing reads it: an `@@` catches it, or the program stops here. */
+/* A check failed and nothing reads it: an `@^` catches it, or the program stops here. */
 static ZR_NORETURN ZR_UNUSED void zr_stop(const zr_site *s, uint8_t st, const char *msg) {
     if (s->fn) zr_trail_add(s, st, 1, 1);
     zr_abandon(st);
@@ -301,7 +301,7 @@ static ZR_NORETURN ZR_UNUSED void zr_stop(const zr_site *s, uint8_t st, const ch
     exit(1);
 }
 
-/* A call failed and nothing read its status: an `@@` catches it, or the program stops,
+/* A call failed and nothing read its status: an `@^` catches it, or the program stops,
  * at the call, with the trail that led there. */
 static ZR_NORETURN ZR_UNUSED void zr_unread(const zr_site *s, uint8_t st, const char *what) {
     int64_t before = zr_trail_live ? zr_trail_n : 0;

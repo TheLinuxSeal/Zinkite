@@ -155,6 +155,17 @@ struct Ro {
     help: String,
 }
 
+/// What a status destination is (DESIGN §7.3).
+#[derive(Clone, Copy, PartialEq)]
+enum Dest {
+    /// `@a` or `@^b`: a `u8`.
+    Status,
+    /// `@|c`: a `u8[..~32]`.
+    Codes,
+    /// `@*t`: a `Failure[..~32]`.
+    Trail,
+}
+
 fn is_ref_ty(t: &Ty) -> bool {
     matches!(t, Ty::Ref(_)) || matches!(t, Ty::Nullable(x) if matches!(**x, Ty::Ref(_)))
 }
@@ -2218,11 +2229,15 @@ impl<'p, 'a> Checker<'p, 'a> {
         }
     }
 
-    /// Declares the destinations of `T x @a @@b @@@t = e;`: the statuses are `u8`s and the
-    /// trail a `Failure[..~32]` (DESIGN §7.3).
+    /// Declares the destinations of `T x @a @^b @|c @*t = e;`: the statuses are `u8`s,
+    /// the codes a `u8[..~32]` and the trail a `Failure[..~32]` (DESIGN §7.3).
     fn declare_capture(&mut self, c: &Capture) {
         for n in c.statuses() {
             self.declare_name(n, Ty::u8());
+        }
+        if let Some(n) = &c.codes {
+            let t = self.prog.codes_ty();
+            self.declare_name(n, t);
         }
         if let Some(n) = &c.trail {
             let t = self.prog.trail_ty();
@@ -2230,13 +2245,16 @@ impl<'p, 'a> Checker<'p, 'a> {
         }
     }
 
-    /// The destinations of `x @a @@b @@@t = e;`, which already exist.
+    /// The destinations of `x @a @^b @|c @*t = e;`, which already exist.
     fn capture_dest(&mut self, c: &Capture) {
         for n in c.statuses() {
-            self.status_dest(n, false);
+            self.status_dest(n, Dest::Status);
+        }
+        if let Some(n) = &c.codes {
+            self.status_dest(n, Dest::Codes);
         }
         if let Some(n) = &c.trail {
-            self.status_dest(n, true);
+            self.status_dest(n, Dest::Trail);
         }
     }
 
@@ -2519,8 +2537,8 @@ impl<'p, 'a> Checker<'p, 'a> {
         }
     }
 
-    /// An existing variable a status goes into, or with `trail`, a trail.
-    fn status_dest(&mut self, c: &Name, trail: bool) {
+    /// An existing variable a status, the codes or the trail go into.
+    fn status_dest(&mut self, c: &Name, dest: Dest) {
         let Name::Ident(id) = c else { return };
         if self.lookup_local(&id.name).is_some() || self.field_type_quiet(&id.name) {
             self.write_name(&id.name, id.span);
@@ -2546,16 +2564,15 @@ impl<'p, 'a> Checker<'p, 'a> {
                 }
             },
         };
-        if trail {
-            let want = self.prog.trail_ty();
+        if dest != Dest::Status {
+            let (want, what) = match dest {
+                Dest::Codes => (self.prog.codes_ty(), "the codes go into a u8[..~32]"),
+                _ => (self.prog.trail_ty(), "a trail goes into a Failure[..~32]"),
+            };
             if *t.unref() != want && !t.is_unknown() && !want.is_unknown() {
                 self.err(
                     id.span,
-                    format!(
-                        "a trail goes into a Failure[..~32], and `{}` is {}",
-                        id.name,
-                        self.show(&t)
-                    ),
+                    format!("{}, and `{}` is {}", what, id.name, self.show(&t)),
                 );
             }
         } else if !matches!(t.unref(), Ty::Prim(Prim::U8) | Ty::Unknown) {
@@ -3194,7 +3211,7 @@ impl<'p, 'a> Checker<'p, 'a> {
                         | E::Null
                         | E::This
                 ) {
-                    let at = if *deep { "@@" } else { "@" };
+                    let at = if *deep { "@^" } else { "@" };
                     self.err_help(x.span, format!("`{}` reads the status of something that can fail, and this can't", at), format!("for an operator expression, put it in parentheses: `{}(a / b)` (DESIGN §7.3)", at));
                 }
                 self.expr_c(x, None, true);

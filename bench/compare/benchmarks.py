@@ -233,7 +233,7 @@ BENCHMARKS = [
         name='calc',
         what='Generate, parse and evaluate N small arithmetic expressions, a third of them malformed.',
         sizes=[100000, 400000, 1600000],
-        zinkite=[dict(label='zinkite local array + @@', file='calc.zn'), dict(label='zinkite local array + @ and #', file='calc_status.zn')],
+        zinkite=[dict(label='zinkite local array + @^', file='calc.zn'), dict(label='zinkite local array + @ and #', file='calc_status.zn')],
         goose=[
             dict(label='goose local pool + return from', file='calc.goose'),
         ],

@@ -221,8 +221,8 @@ pub fn expr(e: &Expr) -> String {
             format!("({}{} {} {})", assign(*op), cap, expr(target), expr(value))
         }
         ExprKind::StatusAssign { capture, value } => {
-            let dest = match (&capture.one, &capture.deep, &capture.trail) {
-                (Some(n), None, None) => name(n),
+            let dest = match (&capture.one, &capture.deep, &capture.codes, &capture.trail) {
+                (Some(n), None, None, None) => name(n),
                 _ => capture_text(capture).trim_start().to_string(),
             };
             format!("(@= {} {})", dest, expr(value))
@@ -253,7 +253,7 @@ pub fn expr(e: &Expr) -> String {
             format!("({} {})", o, expr(e))
         }
         ExprKind::StatusRead { expr: e, deep } => {
-            format!("({} {})", if *deep { "@@" } else { "@" }, expr(e))
+            format!("({} {})", if *deep { "@^" } else { "@" }, expr(e))
         }
         ExprKind::Cast {
             ty: t,
@@ -303,10 +303,15 @@ pub fn expr(e: &Expr) -> String {
     }
 }
 
-/// Status destinations, each after a space: ` @a @@b @@@t`.
+/// Status destinations, each after a space: ` @a @^b @|c @*t`.
 fn capture_text(c: &Capture) -> String {
     let mut out = String::new();
-    for (ats, n) in [("@", &c.one), ("@@", &c.deep), ("@@@", &c.trail)] {
+    for (ats, n) in [
+        ("@", &c.one),
+        ("@^", &c.deep),
+        ("@|", &c.codes),
+        ("@*", &c.trail),
+    ] {
         if let Some(n) = n {
             out.push_str(&format!(" {}{}", ats, name(n)));
         }

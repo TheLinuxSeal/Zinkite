@@ -7,7 +7,7 @@
 // Each input's tree is a local grow-only array of 16-byte nodes linked by index,
 // released when runOne returns however the input ends. A parse error is a failing
 // `return` that the callers don't read, and a division by zero is the language's
-// own DOMAIN check; either abandons the input at the `@@` in main, many frames up
+// own DOMAIN check; either abandons the input at the `@^` in main, many frames up
 // (DESIGN §7.6), as Goose's `return ... from run_one` does. That costs a setjmp per
 // input and a predictable branch after each call. calc_status.zn reads every status
 // and passes it up frame by frame instead, as error codes and Rust's `?` do.
@@ -125,7 +125,7 @@ i32 parseTerm(Expr[..>]& pool) {
 }
 
 // A failure here goes unread by parseTerm and parseExpr, so it abandons the input
-// at the `@@` in main, many frames up, as Goose's `return ... from run_one` does.
+// at the `@^` in main, many frames up, as Goose's `return ... from run_one` does.
 i32 parseFactor(Expr[..>]& pool) {
     skip();
     if (pos >= text.len) { return #E_EOF 0; }
@@ -194,7 +194,7 @@ void main() {
         u64 s = gen(depth, seed >> 8);
         corrupt(s);
         chars += text.len;
-        u64 v @@err = runOne();
+        u64 v @^err = runOne();
         if (err == 0) { ok++; sum = sum * 31 + v; }
         else if (err == E_EOF) { eofs++; }
         else if (err == E_PAREN) { parens++; }

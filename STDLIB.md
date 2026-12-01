@@ -93,7 +93,7 @@ DESIGN §7.7 lists them too.
 | `NO_MEMORY` | 12 | `ENOMEM` | Cannot allocate memory | the graphics bindings, when host or GPU memory runs out (§10.6) |
 | `GPU` | 198 | Zinkite | A graphics API call failed; the binding gives the exact code | `vendor.gl`, `vendor.vulkan` (§10.6) |
 | `OUT_OF_DATE` | 199 | Zinkite | The window's surface changed, so the swapchain must be rebuilt | `vendor.vulkan` (§10.6) |
-| `ABANDONED` | 200 | Zinkite | Abandoned: a failure inside wasn't read | `@a` beside `@@` or `@@@`, for a call a failure nothing read inside it stopped (DESIGN §7.3) |
+| `ABANDONED` | 200 | Zinkite | Abandoned: a failure inside wasn't read | `@a` beside `@^`, `@\|` or `@*`, for a call a failure nothing read inside it stopped (DESIGN §7.3) |
 
 - **Malformed input fails with `INVALID`**: bad JSON, an unterminated CSV quote, a bad glob pattern. `i64.parse("abc")` already does the same. The parser's `ParseError` says where.
 - **Exceeding a nesting limit fails with `FULL`**, the same code as a push on a full capped array.
@@ -132,7 +132,7 @@ string status.name(u8 code)      // "NOT_FOUND"; the C name ("ESRCH") for errno 
 
 - **Named codes** are constants on `status`: `status.OK`, `status.FAILED`, `status.NOT_FOUND`, … (DESIGN §7.7, and §1.4 here). A name that isn't one is a compile error.
 - **There is no `exit` and no `fail`** (DESIGN §7.6). A state the program believes impossible fails like anything else, `return #status.FAILED x;`, and a caller that doesn't read that stops the program at its line. Only returning from `main` ends a program (DESIGN §8.6).
-- **A trail entry**, from `x @@err @@@trail = f();` (DESIGN §7.3, §7.6), is a `Failure`:
+- **A trail entry**, from `x @^err @*trail = f();` (DESIGN §7.3, §7.6), is a `Failure`:
   ```
   class Failure {
       string function;    // the function the line is in: `parsePort`, or `Class.method`
@@ -1504,7 +1504,7 @@ for (Worker& w : pool) { w.join(); }
 - **Statics are copied too**: those of flat types, views of string literals, and arrays on data stacks of those, with their elements. Reaching any other static from a worker is a compile error.
 - **A `Worker` is flat**, so it can be put in a queue and joined from any thread, any number of times. A failed spawn's zero value fails `join` with `INVALID`.
 - **A queue is a handle**: copies share the queue, and it lasts for the whole run, so make queues once, not one per message. A queue that is a zero value fails `put`, `get`, `poll` and `limit` with `INVALID`; `close` does nothing to it. `put` never waits.
-- **Failures**: a failure nothing reads in a worker stops the program, with its trail, as in `main`. `@@` in the worker's lambda keeps a failure inside it.
+- **Failures**: a failure nothing reads in a worker stops the program, with its trail, as in `main`. `@^` in the worker's lambda keeps a failure inside it.
 - **Files**: a worker's own Files are written out and closed when it ends. `stdin`, `stdout` and `stderr` work in every thread, and one thread's `println` is one whole line. Workers still running when `main` returns are stopped with the program, and what their Files hold unwritten is lost: join them first.
 - **Later**: variable-size values through queues, and workers that read the parent's arrays in place for kernels over one large array (DESIGN §17).
 

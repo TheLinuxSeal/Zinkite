@@ -106,7 +106,7 @@ struct Gen<'p, 'a> {
     locals: HashMap<(u32, u32), (String, Ty)>,
     out: String,
     indent: usize,
-    /// Each open block's defers, with the catch record each has while an `@@` is active.
+    /// Each open block's defers, with the catch record each has while an `@^` is active.
     defers: Vec<Vec<(Stmt, String)>>,
     loops: Vec<LoopCtx>,
     switches: Vec<SwitchCtx>,
@@ -1809,7 +1809,7 @@ impl<'p, 'a> Gen<'p, 'a> {
         }
     }
 
-    /// A `defer` while an `@@` is active (DESIGN §6.4, §7.6): a catch record whose landing
+    /// A `defer` while an `@^` is active (DESIGN §6.4, §7.6): a catch record whose landing
     /// runs the deferred statement when a failure nothing read abandons this function, and
     /// goes on to the next record. The variables it uses are kept in memory, so it sees
     /// their values as they are when the jump comes.
@@ -2100,7 +2100,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                 if let Some(c) = &v.capture
                     && c.catches_inside()
                 {
-                    self.unsupported(v.name.span, "`@@` on a record built in place");
+                    self.unsupported(v.name.span, "`@^` on a record built in place");
                 }
                 let status = match v.capture.as_ref().and_then(|c| c.one.as_ref()) {
                     Some(Name::Ident(c)) => {
@@ -2194,7 +2194,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                         if let Some(c) = &v.capture
                             && c.catches_inside()
                         {
-                            self.unsupported(*span, "`@@` on a value with a growable field");
+                            self.unsupported(*span, "`@^` on a value with a growable field");
                         }
                         let st = self.construct(&name, args, *span);
                         if let Some(Name::Ident(c)) = v.capture.as_ref().and_then(|c| c.one.as_ref()) {
@@ -2921,7 +2921,7 @@ impl<'p, 'a> Gen<'p, 'a> {
     ) {
         let places = match capture {
             Some(c) => self.capture_places(c, true),
-            None => [None, None, None],
+            None => [None, None, None, None],
         };
         let inside = capture.is_some_and(|c| c.catches_inside());
         let st = self.ty(source);
@@ -3486,14 +3486,14 @@ impl<'p, 'a> Gen<'p, 'a> {
     }
 
     /// The value and the status of an expression whose status is read (DESIGN §7.3): the
-    /// value, the statements to run first, the status `@` reads, and the status `@@` reads.
+    /// value, the statements to run first, the status `@` reads, and the status `@^` reads.
     /// Everything that can fail inside `e` is caught (DESIGN §7.6): a call nothing else
     /// reads, an index, a slice, arithmetic, a cast. The first failure skips the rest, gives
     /// its status, and leaves the zero value; a reference then refers to a zero value of
     /// its own. Lambdas inside are functions of their own, and aren't part of it.
-    /// With `inside`, for `@@` and `@@@`, a failure nothing read inside the calls is caught
+    /// With `inside`, for `@^` and `@*`, a failure nothing read inside the calls is caught
     /// too: it jumps back to a `setjmp` here, abandoning them. `@` then reads ABANDONED,
-    /// and `@@` the failure that abandoned them.
+    /// and `@^` the failure that abandoned them.
     fn with_status_in(
         &mut self,
         e: &Expr,
@@ -3507,7 +3507,7 @@ impl<'p, 'a> Gen<'p, 'a> {
         let et = settle(&self.ty(e));
         let catchable = !self.vs_class(&et);
         if inside && !catchable {
-            self.unsupported(e.span, "`@@` on a record built in place");
+            self.unsupported(e.span, "`@^` on a record built in place");
         }
         let saved = if catchable {
             self.catching.replace(Catch {
@@ -3530,7 +3530,7 @@ impl<'p, 'a> Gen<'p, 'a> {
         self.last_status_ret = c.ret.clone();
         let r = self.tmp("rs");
         let void_ok = !c.fails && c.ret == Ty::Void;
-        // `@@`: a record on the catch stack, which a failure nothing read jumps back to.
+        // `@^`: a record on the catch stack, which a failure nothing read jumps back to.
         let ab = self.tmp("ab");
         let (enter, leave) = if inside {
             (
@@ -3625,16 +3625,19 @@ impl<'p, 'a> Gen<'p, 'a> {
 
     /// The C places of a capture's destinations (DESIGN §7.3), each declared as a new
     /// variable when `declare`.
-    fn capture_places(&mut self, c: &Capture, declare: bool) -> [Option<String>; 3] {
-        let mut out = [None, None, None];
-        for (k, n) in [&c.one, &c.deep, &c.trail].into_iter().enumerate() {
+    fn capture_places(&mut self, c: &Capture, declare: bool) -> [Option<String>; 4] {
+        let mut out = [None, None, None, None];
+        for (k, n) in [&c.one, &c.deep, &c.codes, &c.trail]
+            .into_iter()
+            .enumerate()
+        {
             let Some(Name::Ident(id)) = n else { continue };
             if k < 2 {
                 self.status_vars.insert(id.name.clone());
             }
             let place = if declare {
                 let (cn, ty) = self.new_local(id);
-                if k == 2 {
+                if k >= 2 {
                     let ct = self.cty(&ty, id.span);
                     self.line(&format!("{} {} = {{0}};", ct, cn));
                 } else {
@@ -3654,9 +3657,9 @@ impl<'p, 'a> Gen<'p, 'a> {
     }
 
     /// Sets a capture's destinations, once the statements `with_status_in` gives have
-    /// run: `one` and `deep` are the statuses `@` and `@@` read, and `span` the line
+    /// run: `one` and `deep` are the statuses `@` and `@^` read, and `span` the line
     /// that reads them, where a trail with nothing in it yet starts.
-    fn capture_set(&mut self, places: &[Option<String>; 3], one: &str, deep: &str, span: Span) -> String {
+    fn capture_set(&mut self, places: &[Option<String>; 4], one: &str, deep: &str, span: Span) -> String {
         let mut out = String::new();
         if let Some(p) = &places[0] {
             out.push_str(&format!("{} = {}; ", p, one));
@@ -3664,14 +3667,25 @@ impl<'p, 'a> Gen<'p, 'a> {
         if let Some(p) = &places[1] {
             out.push_str(&format!("{} = {}; ", p, deep));
         }
-        if let Some(p) = &places[2] {
+        if places[2].is_some() || places[3].is_some() {
             self.uses_zg = true;
             let loc = self.loc(span);
+            // `@|c`: each entry's code; `@*t`: the whole entry.
+            let mut each = String::new();
+            if let Some(c) = &places[2] {
+                each.push_str(&format!("({c}).e[_tk] = _te->code; "));
+            }
+            if let Some(p) = &places[3] {
+                each.push_str(&format!(
+                    "__auto_type _tf = &({p}).e[_tk]; _tf->f_function = zr_ctext(_te->site->fn); _tf->f_file = zr_ctext(_te->site->file); _tf->f_line = _te->site->line; _tf->f_code = _te->code; _tf->f_unread = _te->unread; "
+                ));
+            }
+            let mut set_n = String::new();
+            for p in places[2..].iter().flatten() {
+                set_n.push_str(&format!("({p}).n = _tn; "));
+            }
             out.push_str(&format!(
-                "{{ int64_t _tn = zr_trail_take({loc}, {deep}, &_zg); for (int64_t _tk = 0; _tk < _tn; _tk++) {{ zr_trail_entry *_te = zr_trail_item(_tk); __auto_type _tf = &({p}).e[_tk]; _tf->f_function = zr_ctext(_te->site->fn); _tf->f_file = zr_ctext(_te->site->file); _tf->f_line = _te->site->line; _tf->f_code = _te->code; _tf->f_unread = _te->unread; }} ({p}).n = _tn; }} ",
-                loc = loc,
-                deep = deep,
-                p = p
+                "{{ int64_t _tn = zr_trail_take({loc}, {deep}, &_zg); for (int64_t _tk = 0; _tk < _tn; _tk++) {{ zr_trail_entry *_te = zr_trail_item(_tk); {each}}} {set_n}}} "
             ));
         }
         out

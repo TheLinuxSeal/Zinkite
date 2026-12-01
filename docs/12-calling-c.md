@@ -442,7 +442,7 @@ the language gives:
   it later, can read memory that has since been freed or reused.
 - **A handle used after C freed what it points to** is undefined, as in C.
 - **A C function that crashes, or calls `exit` or `abort`, ends the program**, and nothing in
-  Zinkite can catch it, `@@` included. `exit` from `stdlib.h` is callable as it is; it
+  Zinkite can catch it, `@^` included. `exit` from `stdlib.h` is callable as it is; it
   flushes stdout and the program's open Files, as returning from `main` does.
 
 So explicit declarations belong in small, careful wrappers: a function of the program's
@@ -598,7 +598,7 @@ numbers and runs of blocks without checking each step, and a short or damaged fi
 wherever it first reads past the end:
 
 ```java no-check
-u8 bad = @@world.load(data, player);
+u8 bad = @^world.load(data, player);
 if (bad) {
     errprintln("quarry: ${worldFile} isn't a world this program wrote (${status.message(bad)})");
     return 1;
@@ -606,7 +606,7 @@ if (bad) {
 ```
 
 A screenshot is `glReadPixels` into a writable view of a `u8[..>]`, then `File.writeAll`,
-whose failure `@@screenshot(view, file)` reports.
+whose failure `@^screenshot(view, file)` reports.
 
 ### What it ran into
 

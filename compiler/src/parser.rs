@@ -1879,31 +1879,44 @@ impl Parser {
         self.capture_len(P::Assign).is_some()
     }
 
-    /// How many `@`s side by side start `n` tokens on: 2 for `@@`, 3 for `@@@`.
-    fn ats_at(&self, n: usize) -> usize {
-        let mut k = 0;
-        while self.tok_at(n + k) == &Tok::P(P::At) {
-            if k > 0 {
-                let prev = self.toks[self.pos + n + k - 1].span;
-                let this = self.toks[self.pos + n + k].span;
-                if prev.end != this.start {
-                    break;
-                }
-            }
-            k += 1;
+    /// The status sigil `n` tokens on, written without spaces (DESIGN §7.3), and how many
+    /// tokens it takes.
+    fn sigil_at(&self, n: usize) -> Option<(Sigil, usize)> {
+        if self.tok_at(n) != &Tok::P(P::At) {
+            return None;
         }
-        k
+        // Whether token `n + k` touches the one before it.
+        let joined = |k: usize| {
+            self.toks
+                .get(self.pos + n + k)
+                .is_some_and(|t| t.span.start == self.toks[self.pos + n + k - 1].span.end)
+        };
+        if !joined(1) {
+            return Some((Sigil::One, 1));
+        }
+        Some(match self.tok_at(n + 1) {
+            Tok::P(P::Caret) => (Sigil::Deep, 2),
+            Tok::P(P::Pipe) => (Sigil::Codes, 2),
+            Tok::P(P::Star) => (Sigil::Trail, 2),
+            Tok::P(P::At) => {
+                let mut k = 2;
+                while self.tok_at(n + k) == &Tok::P(P::At) && joined(k) {
+                    k += 1;
+                }
+                (Sigil::Ats(k), k)
+            }
+            _ => (Sigil::One, 1),
+        })
     }
 
-    /// When status destinations, such as `@a @@b`, start here and `follow` comes after
+    /// When status destinations, such as `@a @^b`, start here and `follow` comes after
     /// them: how many tokens they take.
     fn capture_len(&self, follow: P) -> Option<usize> {
         let mut n = 0;
         loop {
-            let k = self.ats_at(n);
-            if k == 0 {
+            let Some((_, k)) = self.sigil_at(n) else {
                 return (n > 0 && self.tok_at(n) == &Tok::P(follow)).then_some(n);
-            }
+            };
             if !matches!(self.tok_at(n + k), Tok::Ident(_) | Tok::Underscore) {
                 return None;
             }
@@ -1911,36 +1924,33 @@ impl Parser {
         }
     }
 
-    /// Status destinations (DESIGN §7.3): `@a` for the call's own status, `@@b` for the
-    /// outermost failure inside it, `@@@t` for the trail, each at most once.
+    /// Status destinations (DESIGN §7.3): `@a` for the call's own status, `@^b` for the
+    /// last failure on the way, `@|c` for each failure's code, `@*t` for the trail, each at
+    /// most once.
     fn capture(&mut self) -> PResult<Option<Capture>> {
         let mut c = Capture::default();
         let mut any = false;
-        while self.at(P::At) {
+        while let Some((sigil, k)) = self.sigil_at(0) {
             let start = self.span();
-            let k = self.ats_at(0);
             for _ in 0..k {
                 self.bump();
             }
             let at = self.since(start);
-            let name = self.name("a status variable after `@`")?;
-            let slot = match k {
-                1 => &mut c.one,
-                2 => &mut c.deep,
-                3 => &mut c.trail,
-                _ => {
-                    self.error_help(
-                        at,
-                        format!("`{}` isn't a status destination", "@".repeat(k)),
-                        "`@a` takes the call's own status, `@@b` any failure inside it, and `@@@t` the trail (DESIGN §7.3)",
-                    );
-                    return Err(Fail);
-                }
+            if let Sigil::Ats(k) = sigil {
+                self.old_ats(at, k);
+                return Err(Fail);
+            }
+            let name = self.name(&format!("a status variable after `{}`", sigil.text()))?;
+            let slot = match sigil {
+                Sigil::One => &mut c.one,
+                Sigil::Deep => &mut c.deep,
+                Sigil::Codes => &mut c.codes,
+                Sigil::Trail | Sigil::Ats(_) => &mut c.trail,
             };
             if slot.is_some() {
                 self.error(
                     at,
-                    format!("this call already has a `{}` destination", "@".repeat(k)),
+                    format!("this call already has a `{}` destination", sigil.text()),
                 );
                 return Err(Fail);
             }
@@ -1948,6 +1958,25 @@ impl Parser {
             any = true;
         }
         Ok(any.then_some(c))
+    }
+
+    /// `@@` and `@@@`, which are now `@^` and `@*`, or more `@`s side by side.
+    fn old_ats(&mut self, at: Span, k: usize) {
+        let (msg, help) = match k {
+            2 => (
+                "`@@` is now `@^`".to_string(),
+                "`@^b` gives the last failure on the way, from whatever depth (DESIGN §7.3)",
+            ),
+            3 => (
+                "`@@@` is now `@*`".to_string(),
+                "`@*t` gives the trail, and `@|c` each failure's code (DESIGN §7.3)",
+            ),
+            _ => (
+                format!("`{}` isn't a status destination", "@".repeat(k)),
+                "`@a` takes the call's own status, `@^b` the last failure on the way, `@|c` each failure's code, and `@*t` the trail (DESIGN §7.3)",
+            ),
+        };
+        self.error_help(at, msg, help);
     }
 
     fn assignment(&mut self) -> PResult<Expr> {
@@ -2090,23 +2119,37 @@ impl Parser {
                 span: self.since(start),
             });
         }
-        if self.at(P::At) {
-            let k = self.ats_at(0);
+        if let Some((sigil, k)) = self.sigil_at(0) {
             for _ in 0..k {
                 self.bump();
             }
-            if k > 2 {
-                let at = self.since(start);
-                self.error_help(
-                    at,
-                    format!("`{}` can't read a status here", "@".repeat(k)),
-                    "`@@@` gives a trail, as a destination beside the call: `x @@err @@@trail = f();` (DESIGN §7.3)",
-                );
-                return Err(Fail);
+            let at = self.since(start);
+            match sigil {
+                Sigil::One | Sigil::Deep => {}
+                Sigil::Ats(k) => {
+                    self.old_ats(at, k);
+                    return Err(Fail);
+                }
+                Sigil::Codes | Sigil::Trail => {
+                    self.error_help(
+                        at,
+                        format!("`{}` can't read a status here", sigil.text()),
+                        format!(
+                            "`{}` gives an array, as a destination beside the call: `x @^err {}{} = f();` (DESIGN §7.3)",
+                            sigil.text(),
+                            sigil.text(),
+                            if sigil == Sigil::Codes { "codes" } else { "trail" }
+                        ),
+                    );
+                    return Err(Fail);
+                }
             }
             let expr = Box::new(self.postfix()?);
             return Ok(Expr {
-                kind: ExprKind::StatusRead { expr, deep: k == 2 },
+                kind: ExprKind::StatusRead {
+                    expr,
+                    deep: sigil == Sigil::Deep,
+                },
                 span: self.since(start),
             });
         }
@@ -2547,6 +2590,33 @@ impl Parser {
             },
             span: self.since(start),
         })
+    }
+}
+
+/// A status sigil (DESIGN §7.3).
+#[derive(Clone, Copy, PartialEq)]
+enum Sigil {
+    /// `@`: the call's own status.
+    One,
+    /// `@^`: the last failure on the way, from whatever depth.
+    Deep,
+    /// `@|`: each failure's code.
+    Codes,
+    /// `@*`: the trail.
+    Trail,
+    /// `@`s side by side: `@@` and `@@@`, as they were, or more.
+    Ats(usize),
+}
+
+impl Sigil {
+    fn text(self) -> String {
+        match self {
+            Sigil::One => "@".into(),
+            Sigil::Deep => "@^".into(),
+            Sigil::Codes => "@|".into(),
+            Sigil::Trail => "@*".into(),
+            Sigil::Ats(k) => "@".repeat(k),
+        }
     }
 }
 

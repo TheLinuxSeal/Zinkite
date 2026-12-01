@@ -159,7 +159,7 @@ Also clarified: generic code may cast a `T` to any number type (DESIGN §10.1), 
   with `(u64%) x` to reinterpret a coordinate.
 - **Statuses.** `aim` fails with `MISSING` when nothing is in reach, which `Hit aimed
   @nothing = aim(...)` reads. Loading a world checks nothing step by step: a short file
-  fails where it reads past the end, and `@@` in `main` catches it.
+  fails where it reads past the end, and `@^` in `main` catches it.
 - **Roots.** The world, with its blocks and its column heights, and the mesh builder,
   with a vertex array for cubes and one for water, are roots with two growable parts.
   Each is passed by reference everywhere, with nothing to annotate.
@@ -219,7 +219,7 @@ Also clarified: generic code may cast a `T` to any number type (DESIGN §10.1), 
 - **Statuses as the interpreter's errors.** `eval` checks nothing it calls. An unbound
   name, the car of a number, `+#` overflowing or a division by zero fails where it
   happens, and nothing reads the failure, so it leaves every call in progress.
-  `i64 value @@failed = lisp.eval(form, NIL);` in the REPL catches it, reports it, and
+  `i64 value @^failed = lisp.eval(form, NIL);` in the REPL catches it, reports it, and
   the session goes on (DESIGN §7.6). It needed no error type, no checks after calls,
   and no unwinding code.
 - **A heap of handles.** Values are `i64`s: tagged integers, or indexes into a

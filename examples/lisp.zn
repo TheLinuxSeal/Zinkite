@@ -20,7 +20,7 @@
 //
 // Errors are statuses (DESIGN §7). `eval` reads none: a name that isn't bound, or the
 // car of a number, fails where it's found, nothing reads that failure, so it leaves
-// every call in progress up to the `@@` that evaluates the form, which reports it
+// every call in progress up to the `@^` that evaluates the form, which reports it
 // (DESIGN §7.6). Integer overflow is the same, through `+#`, `-#` and `*#`, and so is
 // dividing by zero.
 //
@@ -739,12 +739,12 @@ bool run(Lisp& lisp, string src, string name, bool interactive) {
         lisp.depth = 0;
         lisp.roots.clear();                 // what a failed form held, it holds no more
         u8 failed = 0;
-        i64 form @end @@bad = lisp.read(src, pos);
+        i64 form @end @^bad = lisp.read(src, pos);
         if (end == status.END) { return ok; }
         i64 value = NIL;
         if (bad == 0) {
             lisp.roots +> form;
-            value @@failed = lisp.eval(form, NIL);
+            value @^failed = lisp.eval(form, NIL);
         } else {
             failed = bad;
         }

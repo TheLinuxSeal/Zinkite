@@ -53,7 +53,7 @@ Done:
   called as methods;
 - arrays: which methods and operators each slot type allows, slices and
   writable views;
-- statuses: `#`, `@`, `@@` and `@@@`, and repeat loops;
+- statuses: `#`, `@`, `@^`, `@|` and `@*`, and repeat loops;
 - statements: `switch` (exhaustive as an expression), `yield`, labels, `defer`,
   tuples, for-each over every kind of collection and iterator, and missing
   `return`s;
@@ -155,8 +155,8 @@ iterators. Every failure is a status (DESIGN §7.6): `@` reads any in its expres
 calls, indexes, arithmetic and casts alike, by jumping to a local label where the
 status is read; one that nothing reads stops the program at its line, naming what
 failed and its trail through the program's own functions, with exit status 1. That
-check is one predictable branch after a call that can fail. `@@` and `@@@` catch such a
-failure deep inside too: a `setjmp` at the `@@`, which the stop jumps back to instead,
+check is one predictable branch after a call that can fail. `@^`, `@|` and `@*` catch such a
+failure deep inside too: a `setjmp` at the `@^`, which the stop jumps back to instead,
 through a catch record for each `defer` on the way; the trail is a fixed buffer of 32
 entries that each failing `return` writes to. All ten
 examples run: `cachesim`, `csvsort`, `dirwalk`, `hashtree`, `jsonfmt`, `linebuf`,
@@ -166,7 +166,7 @@ installed.
 
 Threads (DESIGN §12.9, `codegen/threads.rs`): a program that imports zink.thread is
 compiled with `ZR_THREADS`. The runtime's per-thread state, the data stacks' table, the
-scratch stack, the trail, `@@` records and the open Files' table, and the program's
+scratch stack, the trail, `@^` records and the open Files' table, and the program's
 statics, are `__thread` then, so each worker is the program over again; output takes
 stdout's lock, a statement's line at a time, after its parts are worked out, and the
 environment a mutex. A spawned lambda is a C function, `ztN`, given a packet the

@@ -59,7 +59,7 @@ export GOOSE=$PWD/build/goose
   feature, and say in their header where they differ: Zinkite has links (`T&<i32>`) only
   as fields, no enums with payloads, no varints and no `return from`, so those programs
   use references in arrays, a variable-size class with a kind field, `i32` fields and
-  `@@` instead.
+  `@^` instead.
 
 ## Things to know when reading the numbers
 

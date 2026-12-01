@@ -505,27 +505,33 @@ fn rule7_status_destinations() {
     assert_eq!(stmt("u8 err = @f();"), "(local u8 err = (@ (call f)))");
 }
 
-/// `@a`, `@@b` and `@@@t` side by side, in declarations, assignments, status-only
-/// destinations, destructuring and repeat loops, and `@@` in an expression (DESIGN §7.3).
+/// `@a`, `@^b`, `@|c` and `@*t`, in declarations, assignments, status-only destinations,
+/// destructuring and repeat loops, and `@^` in an expression (DESIGN §7.3). A sigil is
+/// written without spaces: `@ ^b` isn't one.
 #[test]
 fn deep_status_destinations() {
     assert_eq!(
-        stmt("i64 p @a @@b @@@t = portOf(x);"),
-        "(local i64 p @a @@b @@@t = (call portOf x))"
-    );
-    assert_eq!(stmt("i64 p @@@t = f();"), "(local i64 p @@@t = (call f))");
-    assert_eq!(stmt("p @@b = f();"), "(= @@b p (call f))");
-    assert_eq!(stmt("@a @@_ = f();"), "(@= @a @@_ (call f))");
-    assert_eq!(stmt("@@b = f();"), "(@= @@b (call f))");
-    assert_eq!(
-        stmt("(i64 a, i64 b) @@why @@@t = pair();"),
-        "(destructure (i64 a, i64 b) @@why @@@t (call pair))"
+        stmt("i64 p @a @^b @|c @*t = portOf(x);"),
+        "(local i64 p @a @^b @|c @*t = (call portOf x))"
     );
     assert_eq!(
-        stmt("while (Request q : server.next()) @@why { }"),
-        "(repeat Request q : (call server.next) @@why)"
+        stmt("i64 p @*t @|c = portOf(x);"),
+        "(local i64 p @|c @*t = (call portOf x))"
     );
-    assert_eq!(stmt("u8 s = @@f();"), "(local u8 s = (@@ (call f)))");
+    assert_eq!(stmt("@|c = f();"), "(@= @|c (call f))");
+    assert_eq!(stmt("i64 p @*t = f();"), "(local i64 p @*t = (call f))");
+    assert_eq!(stmt("p @^b = f();"), "(= @^b p (call f))");
+    assert_eq!(stmt("@a @^_ = f();"), "(@= @a @^_ (call f))");
+    assert_eq!(stmt("@^b = f();"), "(@= @^b (call f))");
+    assert_eq!(
+        stmt("(i64 a, i64 b) @^why @*t = pair();"),
+        "(destructure (i64 a, i64 b) @^why @*t (call pair))"
+    );
+    assert_eq!(
+        stmt("while (Request q : server.next()) @^why { }"),
+        "(repeat Request q : (call server.next) @^why)"
+    );
+    assert_eq!(stmt("u8 s = @^f();"), "(local u8 s = (@^ (call f)))");
 }
 
 /// `return ## f();` passes on a call's value and status (DESIGN §7.2); `return #1 x;` is

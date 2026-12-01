@@ -2025,7 +2025,7 @@
   }
  },
  "calc": {
-  "zinkite local array + @@": {
+  "zinkite local array + @^": {
    "small": {
     "ok": true,
     "ms": 49.934,

@@ -1,6 +1,6 @@
 package zink.lang;
 
-// One entry of a failure's trail, as `@@@t` gives it (DESIGN §7.6): a line in the program
+// One entry of a failure's trail, as `@*t` gives it (DESIGN §7.6): a line in the program
 // that returned the status, passed it on, or left it unread, which abandoned the call
 // it was in. The first entry is where the failure started.
 public class Failure {

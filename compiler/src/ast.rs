@@ -17,28 +17,34 @@ pub enum Name {
 }
 
 /// The status destinations after a target (DESIGN §7.3): `@a` takes the status of the
-/// call itself, `@@b` the outermost failure anywhere inside it, and `@@@t` its trail.
-/// Either of the last two also catches a failure nothing read inside the call.
+/// call itself, `@^b` the last failure on the way, from whatever depth, `@|c` the code of
+/// each failure on the way, and `@*t` the trail. Any of the last three also catches a
+/// failure nothing read inside the call.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Capture {
     pub one: Option<Name>,
     pub deep: Option<Name>,
+    pub codes: Option<Name>,
     pub trail: Option<Name>,
 }
 
 impl Capture {
     /// Whether it catches failures nothing read inside the call, too (DESIGN §7.6).
     pub fn catches_inside(&self) -> bool {
-        self.deep.is_some() || self.trail.is_some()
+        self.deep.is_some() || self.codes.is_some() || self.trail.is_some()
     }
 
-    /// The `u8` destinations: `@a` and `@@b`.
+    /// The `u8` destinations: `@a` and `@^b`.
     pub fn statuses(&self) -> impl Iterator<Item = &Name> {
         self.one.iter().chain(self.deep.iter())
     }
 
     pub fn names(&self) -> impl Iterator<Item = &Name> {
-        self.one.iter().chain(self.deep.iter()).chain(self.trail.iter())
+        self.one
+            .iter()
+            .chain(self.deep.iter())
+            .chain(self.codes.iter())
+            .chain(self.trail.iter())
     }
 }
 
@@ -412,7 +418,7 @@ pub struct LocalDecl {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LocalDeclarator {
     pub name: Ident,
-    /// `@err`, `@@err`, `@@@trail`
+    /// `@err`, `@^err`, `@|codes`, `@*trail`
     pub capture: Option<Capture>,
     pub init: Option<Expr>,
 }
@@ -544,7 +550,7 @@ pub enum ExprKind {
         capture: Option<Capture>,
         value: Box<Expr>,
     },
-    /// `@err = e`, `@@err = e`, `@@@trail = e`
+    /// `@err = e`, `@^err = e`, `@|codes = e`, `@*trail = e`
     StatusAssign {
         capture: Capture,
         value: Box<Expr>,
@@ -568,7 +574,7 @@ pub enum ExprKind {
         op: UnaryOp,
         expr: Box<Expr>,
     },
-    /// `@e`, or `@@e` (`deep`), which also catches failures nothing read inside it
+    /// `@e`, or `@^e` (`deep`), which also catches failures nothing read inside it
     StatusRead { expr: Box<Expr>, deep: bool },
     Cast {
         ty: CastTarget,

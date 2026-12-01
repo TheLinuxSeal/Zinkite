@@ -242,7 +242,21 @@ pub enum Lookup {
 }
 
 impl<'a> Program<'a> {
-    /// What `@@@t` gives: `Failure[..~32]`, from `zink.lang` (DESIGN §7.3).
+    /// What `@|c` gives: `u8[..~32]`, each failure's code (DESIGN §7.3).
+    pub fn codes_ty(&self) -> Ty {
+        Ty::Array(
+            Box::new(Ty::u8()),
+            ArrayKind {
+                start: '.',
+                cursor: '.',
+                end: '~',
+                cap: CapKind::Capped,
+                size: 32,
+            },
+        )
+    }
+
+    /// What `@*t` gives: `Failure[..~32]`, from `zink.lang` (DESIGN §7.3).
     pub fn trail_ty(&self) -> Ty {
         match self
             .classes

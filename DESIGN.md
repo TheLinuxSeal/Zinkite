@@ -16,7 +16,7 @@
 - **Java-style syntax**: classes with methods in the body, interfaces, constructors, `static` members, lambdas. **No inheritance.**
 - **No manual memory management and no memory manager at runtime**: no heap, no allocator, no garbage collector, no reference counts. Memory lives on data stacks that the compiler assigns, and is freed when its scope ends, with one store (§3).
 - **Memory safety, checked at compile time**: no use-after-free and no dangling references, without lifetime annotations (§5.2).
-- **Runtime safety**: no undefined behavior. Every failure is a status code (§7), from a missing file to an index out of range. The caller reads it with `@`, or with `@@` also the failures nothing read inside the call; otherwise the program stops there with a message (§7.6). Nothing is thrown, and nothing else stops a program but returning from `main`.
+- **Runtime safety**: no undefined behavior. Every failure is a status code (§7), from a missing file to an index out of range. The caller reads it with `@`, or with `@^` also the failures nothing read inside the call; otherwise the program stops there with a message (§7.6). Nothing is thrown, and nothing else stops a program but returning from `main`.
 - **Fast data layouts**: nested data stored inline and contiguously, references that stay valid while arrays grow.
 - Small, fast-starting static binaries.
 
@@ -52,7 +52,7 @@ Left out to stay light: inheritance, exceptions, destructors, reflection, dynami
 | Status codes | Follow Linux's `errno` numbers (`NOT_FOUND` is `ENOENT`, 2); 1 means failed; Zinkite's own codes from 192 to 223; a program's own from 224 to 255 | Decided | 7.7 |
 | Value on failure | Always defined: every return supplies a value, and the standard library returns the zero value on failure | Decided | 7.5 |
 | Discarding | `_` takes any value or status and can never be read | Decided | 7.3 |
-| Failures nothing reads | A failed call, an overflow in `+#`, an index out of range, division by zero and similar stop the program with a message and the failure's trail, unless `@` reads them; `@@` and `@@@` also catch those nothing read inside a call, abandoning it | Decided | 7.6 |
+| Failures nothing reads | A failed call, an overflow in `+#`, an index out of range, division by zero and similar stop the program with a message and the failure's trail, unless `@` reads them; `@^`, `@\|` and `@*` also catch those nothing read inside a call, abandoning it | Decided | 7.6 |
 | Cleanup | No destructors, as in Goose; `defer` runs a statement when its block ends; the runtime flushes and closes files still open at exit | Decided | 6.4 |
 | Number types | `i8`–`i128`, `u8`–`u128`, `f32`, `f64`, plus `bool`; no aliases; lengths and indexes are `i64` | Decided | 9.1 |
 | Literals | An integer literal is an `i64` and a float literal an `f64` unless where it is used says otherwise; Rust-style suffixes (`255u8`, `1.5f32`) | Decided | 9.1 |
@@ -718,7 +718,7 @@ defer @_ = cfg.close();         // runs when this block ends, however it ends
 - **`defer stmt;`** runs the statement when its enclosing block ends: at the closing brace, or on a `return`, `break` or `continue` that leaves the block.
   - Several defers run in reverse order.
   - A deferred statement can't itself `return`, `break`, `continue` or write a status.
-  - It doesn't run when the program stops (§7.6), as Goose's `defer` doesn't. It does run when `@@` abandons the call it's in (§7.6).
+  - It doesn't run when the program stops (§7.6), as Goose's `defer` doesn't. It does run when `@^` abandons the call it's in (§7.6).
 - **Failures are reported with the status** (§7): `File.create`, `write` and `close` fail with a code such as `status.NOT_FOUND`, `status.PERMISSION` or `status.IO`. A deferred call that can fail needs its status captured or discarded: `defer @_ = d.close();` (§7.3). For a file that was written, call `close()` and check its status.
 - **A `File` is a handle** (Decided): a slot and a generation number in a table the runtime keeps, with the buffers in the runtime's own memory rather than in the value.
   - Copying a `File` copies the handle.
@@ -833,7 +833,7 @@ return ## parsePort(text);         // the call's value and its status, passed on
   - `#( ... )` holding a `u8` or `bool` expression.
 
   Other integer types are an error: write `#((u8) n)` or `#(n != 0)`.
-- **`return ## e;` passes on `e`'s value and the status `@` reads from it** (Decided 2026-11-22): `##` is `#` with the value too, as `@@` is `@` with more. It means exactly `T v @err = e; return #err v;`:
+- **`return ## e;` passes on `e`'s value and the status `@` reads from it** (Decided 2026-11-22): `##` is `#` with the value too. It means exactly `T v @err = e; return #err v;`:
   - it passes on one layer, as `@` reads it: the call's own failure, and any failure in the expression, such as an index in an argument, or `return ## a[i];`;
   - in a function or constructor that returns nothing, `e` is a call that returns nothing, and only its status is passed on;
   - it continues the failure's trail (§7.6), so a stop message says "`portOf` passed it on";
@@ -868,20 +868,22 @@ if (err == status.EMPTY) { ... }
 - **A bare call in a condition tests its value**; `@` in front tests its status.
 - **`@` reads every failure in its expression**, not only a call's (§7.6): `i64 v @err = a[i] *# w[j];` catches an index out of range or an overflow, and `@(n / d)` a division by zero.
 - **A status nothing reads stops the program when it's nonzero** (§7.6), so there's no warning for leaving one unread: `x = a.pop();` is a claim that it won't fail.
-- **`@@` and `@@@` also catch a failure nothing read inside the call** (Decided 2026-11-22), which abandons the call (§7.6), and `@@@` gives the failure's trail:
+- **`@^`, `@|` and `@*` also catch a failure nothing read inside the call** (Decided 2026-11-22), which abandons the call (§7.6). `@^` gives the last failure on the way, from whatever depth; `@|` the code of each failure on the way; and `@*` the trail, which also says where each was (2026-11-30: they were `@@` and `@@@`, and `@|` is new):
 
   | Form | Catches | Gives |
   |---|---|---|
   | `x @a = f();` | `f`'s own failure, and every failure in the expression | `a`: the status |
-  | `x @@b = f();` | also a failure nothing read inside `f` | `b`: the outermost failure |
-  | `x @@@t = f();` | the same as `@@` | `t`: the trail, a `Failure[..~32]` |
-  | `x @a @@b = f();`, `x @a @@@t = f();`, `x @@b @@@t = f();`, `x @a @@b @@@t = f();` | the same as `@@` | each |
+  | `x @^b = f();` | also a failure nothing read inside `f` | `b`: the last failure on the way, the outermost |
+  | `x @\|c = f();` | the same as `@^` | `c`: each failure's code, a `u8[..~32]` |
+  | `x @*t = f();` | the same as `@^` | `t`: the trail, a `Failure[..~32]` |
+  | `x @a @^b @\|c @*t = f();`, or any two or three of them | the same as `@^` | each |
 
-  - **`@` alone is the only form that catches one layer.** Any capture with `@@` or `@@@` catches everything, and nothing stops the program.
-  - **`a` beside `@@` or `@@@`** is `f`'s own status when `f` finished, and `ABANDONED` (200, §7.7) when a failure nothing read inside it stopped it; `b` is then that failure. So `a` is never 0 when something failed, and `a != b` says that `f` was stopped rather than failing on its own.
-  - **`@@@` alone**: `t.len > 0` says whether anything failed, and `t[^1].code` is what `@@` would give.
-  - **In an expression**, `@@e` gives what `@@b` would: `if (@@handle(req)) { ... }`. `@@@` gives an array, so it's only a destination.
-  - **Each appears at most once** in a capture, in any order. A trail goes into a `Failure[..~32]`, declared with the variable or already there.
+  - **`@` alone is the only form that catches one layer.** Any capture with `@^`, `@|` or `@*` catches everything, and nothing stops the program.
+  - **`a` beside the others** is `f`'s own status when `f` finished, and `ABANDONED` (200, §7.7) when a failure nothing read inside it stopped it; `b` is then that failure. So `a` is never 0 when something failed, and `a != b` says that `f` was stopped rather than failing on its own.
+  - **`@*` alone**: `t.len > 0` says whether anything failed, and `t[^1].code` is what `@^` would give. `@|c` holds the same codes, `c[k]` being `t[k].code`, without where they were.
+  - **The sigils**: `^` means "from the end", as in `a[^1]`, and the failure `@^` gives is the trail's last; `|` strings the codes together as they were passed on, `INVALID | NOT_FOUND`; `*` is all of it. Each is written without spaces: `@ ^b` is an error.
+  - **In an expression**, `@^e` gives what `@^b` would: `if (@^handle(req)) { ... }`. `@|` and `@*` give arrays, so they're only destinations.
+  - **Each appears at most once** in a capture, in any order. Codes go into a `u8[..~32]` and a trail into a `Failure[..~32]`, declared with the variable or already there.
 - **`_` discards** (Decided). It can be assigned anything, and it can never be read:
   ```
   num @_ = f64.parse(key);        // keep the value, ignore the status on purpose: 0 if it failed
@@ -920,20 +922,20 @@ Every failure is a status, and the caller decides what to do with it. A call tha
 | a `switch` with no case for its value | `INVALID` |
 
 - **`@` reads them** (§7.3): `x @err = e;`, `@err = e;`, `@e`, and `while (T x : e)`. It covers its whole expression, so the first failure anywhere in `e` is caught, and the rest of `e` is skipped (§7.5).
-- **Without `@`, a failure stops the program**, at the line where it happened, unless an `@@` catches it (below). The message names what failed and its status, then the failure's trail through the program's own functions (below):
+- **Without `@`, a failure stops the program**, at the line where it happened, unless an `@^` catches it (below). The message names what failed and its status, then the failure's trail through the program's own functions (below):
   ```
   tool.zn:12: `half` failed with INVALID, and nothing read its status
       `half` returned it at tool.zn:6
   tool.zn:20: index 5 is out of range for length 3
   ```
   The program flushes and closes open files, and exits with status 1. An embedded script returns the failure to its host through the C API.
-- **`@@` and `@@@` catch a failure nothing read inside the call** (§7.3), at any depth. The innermost one around the calls that led to it catches it, and the calls in between are abandoned at the line where it happened:
+- **`@^` and `@*` catch a failure nothing read inside the call** (§7.3), at any depth. The innermost one around the calls that led to it catches it, and the calls in between are abandoned at the line where it happened:
   - nothing after that line runs in them, except their `defer`s, innermost first (§6.4), which see their variables as they were;
   - the value is the zero value, as when `@` catches (§7.5);
-  - what they were changing through `&` arguments or a `mut` receiver may be left half-changed, such as a `JsonReader` that moved on without updating its state. So `@@` suits a boundary whose work can be thrown away, such as one request of a server, one test, or one command of a REPL, more than everyday error handling:
+  - what they were changing through `&` arguments or a `mut` receiver may be left half-changed, such as a `JsonReader` that moved on without updating its state. So `@^` suits a boundary whose work can be thrown away, such as one request of a server, one test, or one command of a REPL, more than everyday error handling:
     ```
     while (Request req : server.next()) {
-        @@err = handle(req);      // a bad index deep inside fails this request only
+        @^err = handle(req);      // a bad index deep inside fails this request only
         if (err) {
             errprintln("request failed: ${status.message(err)}");
         }
@@ -950,9 +952,9 @@ Every failure is a status, and the caller decides what to do with it. A call tha
       `parsePort` returned it at ports.zn:5
       `portOf` passed it on at ports.zn:19
   ```
-- **The cost** is only on the failing path and at `@@` itself. `@@` saves a jump point with `setjmp`, a few nanoseconds, and a `defer` while one is active saves another. A failing `return` writes an entry, a few stores, into one fixed buffer of 32 entries, 512 bytes. A `@@@` destination is about 1.5 KB on the caller's stack, and filling it copies the trail only when something failed. Code that uses none of them runs as before.
+- **The cost** is only on the failing path and at `@^` itself. `@^` saves a jump point with `setjmp`, a few nanoseconds, and a `defer` while one is active saves another. A failing `return` writes an entry, a few stores, into one fixed buffer of 32 entries, 512 bytes. A `@*` destination is about 1.5 KB on the caller's stack, and a `@|` one 40 bytes; filling either copies from the trail only when something failed. Code that uses none of them runs as before.
 - **A function stops nothing itself.** It fails by returning a status (§7.2), and only its caller can stop the program, by not reading it. There is no `fail` and no `exit`: returning from `main` is the only way a program ends (§8.6).
-- **Lambdas are functions of their own**: `@` around a call that takes one doesn't catch a failure nothing read in its body; `@@` does, abandoning the call. A status the lambda returns is the status of the call it was passed to, or of the call through a `func` value (§9.3).
+- **Lambdas are functions of their own**: `@` around a call that takes one doesn't catch a failure nothing read in its body; `@^` does, abandoning the call. A status the lambda returns is the status of the call it was passed to, or of the call through a `func` value (§9.3).
 - **What no program can catch**, and stops it all the same:
   - stack overflow (each stack ends in a guard page);
   - exceeding `#max_memory_mb` (§8.2);
@@ -1032,7 +1034,7 @@ if (err) {
   | `TYPE` | 197 | Wrong kind of value: `asI64()` on a string in a parsed tree (`STDLIB.md` §9.2) |
   | `GPU` | 198 | A graphics API call failed (`STDLIB.md` §10.6) |
   | `OUT_OF_DATE` | 199 | A window's surface changed, so the swapchain must be rebuilt (`STDLIB.md` §10.6) |
-  | `ABANDONED` | 200 | The call didn't finish: a failure nothing read inside it stopped it, and `@@` caught that (§7.3, §7.6) |
+  | `ABANDONED` | 200 | The call didn't finish: a failure nothing read inside it stopped it, and `@^` caught that (§7.3, §7.6) |
 
 - **The numbers are Linux's generic table**, which x86-64, AArch64 and RISC-V share. A port to a system with other numbers would translate its errors into these.
 - **Exit statuses**: the value `u8 main` returns becomes the exit status. Common codes don't collide with the shell's special values (126, 127, and 129–192 for death by signals 1–64). Zinkite's own codes start at 192, which overlaps only signal 64, one that programs rarely receive. Scripts that check particular exit codes should still return fixed numbers of their own.
@@ -1497,7 +1499,7 @@ A small C static library linked into every program. It holds:
 There is no allocator, no counting and no collector. With dead-code elimination and a static build it is tens of KB.
 
 ### 12.3 Stacks and failures
-- **Unwinding only for `@@`.** There are no exceptions: failures are status codes (§7), and one nothing reads stops the program where it happened, or jumps with `longjmp` to the innermost `@@`, through a record for each `defer` on the way (§7.6). No unwind tables, landing pads or per-call error checks are needed.
+- **Unwinding only for `@^`.** There are no exceptions: failures are status codes (§7), and one nothing reads stops the program where it happened, or jumps with `longjmp` to the innermost `@^`, through a record for each `defer` on the way (§7.6). No unwind tables, landing pads or per-call error checks are needed.
 - **Stack overflow**: the call stack and every data stack end in an unmapped guard page. Touching one stops the program, through a signal handler running on a separate small stack. Functions with frames larger than a page touch each page in order (stack probes), so a large frame can't jump past the guard page.
 
 ### 12.4 Dispatch (Decided)
@@ -1603,9 +1605,9 @@ for (i64 i = 0; i < thread.cores(); i++) {
 - **What crosses must be flat**: numbers, `bool`, enums, queues, capped arrays, and classes made only of those. A view, a reference, an array on a data stack, a map, a pool, `this` and a `File` can't, each a compile error that names what refers into the thread's memory. A `File` belongs to the thread that opened it, which writes it out and closes it when it ends.
 - **Statics are copied too**, except integer and `bool` constants, which are the same in every thread (§6.1). A new thread gets a copy of each static whose type allows it: flat values, views of string literals, and arrays on data stacks of those, elements included, which go on data stacks of the new thread's own. What it changes stays its own. A worker that reaches any other static, a map or a view into an array, directly or through anything it calls, is a compile error; such a static would start empty there.
 - **`queue<T>`** is a built-in type, made with `[]`, of a flat `T`. It is a handle: copies share the queue, so a worker takes one along like any flat value. `put` copies a value in, failing with `FULL` at a limit `limit(n)` sets and with `END` once the queue is closed; `get` waits for the oldest value, and fails with `END` once the queue is closed and empty, which ends a repeat loop; `get(timeout)` fails with `TIMEOUT` and `poll` with `EMPTY`. A queue lasts for the whole run.
-- **Failures follow §7.6 per thread.** A failure nothing reads in a worker stops the program, as in `main`; a worker that should survive its own failures puts `@@` around its work. `w.join()` waits and fails with the status the lambda ended with.
+- **Failures follow §7.6 per thread.** A failure nothing reads in a worker stops the program, as in `main`; a worker that should survive its own failures puts `@^` around its work. `w.join()` waits and fails with the status the lambda ended with.
 - **Output stays whole**: one thread's `println` is written as one line, never mixed with another's.
-- **Implementation**: a program that imports `zink.thread` is compiled with `ZR_THREADS`, which makes the runtime's per-thread state, the data stacks, the scratch stack, the failure trail, `@@` records and open Files, and the program's statics, thread-local (`__thread`), and locks output and the environment. Each spawned lambda becomes a C function that unpacks its captures and the statics from a packet the spawning thread filled, then runs the body. A program that doesn't import it compiles to the same C as before.
+- **Implementation**: a program that imports `zink.thread` is compiled with `ZR_THREADS`, which makes the runtime's per-thread state, the data stacks, the scratch stack, the failure trail, `@^` records and open Files, and the program's statics, thread-local (`__thread`), and locks output and the environment. Each spawned lambda becomes a C function that unpacks its captures and the statics from a packet the spawning thread filled, then runs the body. A program that doesn't import it compiles to the same C as before.
 - **Why share nothing**: the language then needs no locks, no atomics and no rules about data races, and every reference rule holds unchanged per thread. Goose found the cost on kernels that split one large array, where copying it into messages and back was slower than one core (its `docs/design/child_threads.md`); its answer, workers that read the parent's arrays in place while the parent waits, is a research note there, and Open here (§17).
 
 ---
@@ -1936,8 +1938,8 @@ Measured on 2026-11-17 with hand-written C models of both designs (`bench/record
 **A failure nothing reads stops the program**
 56. An overflow in `+#`, `x / 0`, an out-of-range index, a failed call whose status nothing reads, stack overflow, and exceeding `#max_memory_mb` each stop the program with a message naming the source line and exit status 1, after flushing open files; for a function of the program's own, the message also says where it returned the status.
 56a. `x @err = a[i] * w[j];` with `i` out of range gives `x` 0 and `err` `RANGE`; `@(n / 0)` is `DOMAIN`; in `x @err = f(g())`, a failing `g` gives its status and `f` isn't called; `T& r @err = a[9]` on a shorter array refers to a zero value of its own; `fail(...)` and `exit(...)` are compile errors.
-56b. With `f` calling `g` and not reading its failure, `x @a @@b @@@t = f();` gives `a` `ABANDONED`, `b` `g`'s status, and a trail of `g`'s return and `f`'s unread line; `x @a = f();` stops the program at `f`'s line; `x @a @@@t = f();` catches it too. An index out of range or a division by zero deep inside is caught the same way; the abandoned functions' `defer`s run, innermost first, with their variables' latest values; the innermost `@@` catches; `while (T x : f()) @@why` ends at such a failure.
-56c. A failure passed on with `return #err v;`, or replaced with `if (err) { return #224 0; }`, continues the trail of the one read; a function that reads and handles one, then returns a failure of its own, starts a new trail; a failure from `pop` starts at the line that reads it; a trail of 41 entries keeps 32, the first 24 and the last 8, and the stop message says it left 10 out. `x @a @a = f();`, `x @@@@t = f();`, `u8 s = @@@f();` and a trail into an `i64[..>]` are compile errors.
+56b. With `f` calling `g` and not reading its failure, `x @a @^b @*t = f();` gives `a` `ABANDONED`, `b` `g`'s status, and a trail of `g`'s return and `f`'s unread line; `x @a = f();` stops the program at `f`'s line; `x @a @*t = f();` catches it too, and `x @|c = f();` gives `c` the codes of those two entries. An index out of range or a division by zero deep inside is caught the same way; the abandoned functions' `defer`s run, innermost first, with their variables' latest values; the innermost `@^` catches; `while (T x : f()) @^why` ends at such a failure.
+56c. A failure passed on with `return #err v;`, or replaced with `if (err) { return #224 0; }`, continues the trail of the one read; a function that reads and handles one, then returns a failure of its own, starts a new trail; a failure from `pop` starts at the line that reads it; a trail of 41 entries keeps 32, the first 24 and the last 8, and the stop message says it left 10 out. `x @a @a = f();`, `x @@b = f();` and `x @@@t = f();` (the old spellings), `u8 s = @*f();`, `u8 s = @|f();`, a trail into an `i64[..>]` and codes into a `u8` are compile errors.
 56d. `return ## f(x);` gives `f`'s value and status to the caller, and the trail says it passed it on; `return ## a[i];` passes on `RANGE`; `return ## push(x);` in a `void` function or a constructor passes on the call's status; `return ## hash.shake_128(s, n);` builds the array where the caller says; `return ## x;`, `return ## twice(x);`, `return ##;` and `##` in `main` are compile errors.
 56e. A `func` value whose lambda returns `#status.INVALID 0` gives INVALID to `x @err = f(3);`, and stops the program at `f(3);` when nothing reads it, with the trail naming `lambda`; a function taking a `func` passes its failure on with `return ## f(x);`. A `sort` whose comparator fails gives the comparator's status and leaves the array part-sorted; `fold`, `findIndex` and `any` fail with their lambdas' statuses.
 57. At the limits of every integer type, signed and unsigned, `+`, `-`, `*` and unary `-` wrap, `+#`, `-#` and `*#` stop the program, and `+|`, `-|` and `*|` saturate; `MIN / -1` is `MIN` and `MIN % -1` is 0; `+%` is a compile error that suggests `+` and `+#`.
@@ -2076,7 +2078,7 @@ Superseded on 2026-11-17. The benchmarks in §15 showed it 1.2–3.2× slower on
 - memory that comes back as soon as it is unused, in long-running programs.
 
 ### A.2 Exceptions
-The previous design used Java's `try`/`catch`/`finally`/`throw`, with `Error` for bugs and `Exception` for expected failures (`DESIGN-refcount.md` §12.7). Replaced by the status code (§7) and by stopping the program on bugs (§7.6), so nothing is thrown, and only `@@` unwinds (§7.6). What was lost: an exception could carry a message and details with the error. A status carries only the reason (§7.7), and `@@@` where it went; the caller writes the message.
+The previous design used Java's `try`/`catch`/`finally`/`throw`, with `Error` for bugs and `Exception` for expected failures (`DESIGN-refcount.md` §12.7). Replaced by the status code (§7) and by stopping the program on bugs (§7.6), so nothing is thrown, and only `@^` unwinds (§7.6). What was lost: an exception could carry a message and details with the error. A status carries only the reason (§7.7), and `@*` where it went; the caller writes the message.
 
 ### A.3 Goose's multi-frame return
 `return err from load` returns from several frames at once, checked statically, with no unwinder and no `Result` type. Considered as the error mechanism and not chosen: a status per call was preferred.

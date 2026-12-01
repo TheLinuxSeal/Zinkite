@@ -961,17 +961,18 @@ fn unread_statuses_draw_no_warning() {
     );
 }
 
-/// `@a` and `@@b` are `u8`s, and `@@@t` is a `Failure[..~32]` (DESIGN §7.3). Each appears at
-/// most once, `@@@` only as a destination, and `@@` only on something that can fail.
+/// `@a` and `@^b` are `u8`s, `@|c` is a `u8[..~32]`, and `@*t` is a `Failure[..~32]`
+/// (DESIGN §7.3). Each appears at most once, `@|` and `@*` only as destinations, and `@^`
+/// only on something that can fail. `@@` and `@@@` were `@^` and `@*`.
 #[test]
 fn deep_status_destinations() {
     let f = "i64 f() { return #1 0; }\n";
     ok(&format!(
-        "{}void main() {{ i64 p @a @@b @@@t = f(); u8 x = a + b; Failure first = t[0]; string w = first.function; i64 n = t.len; }}\n",
+        "{}void main() {{ i64 p @a @^b @|c @*t = f(); u8 x = a + b; u8 last = c[^1]; Failure first = t[0]; string w = first.function; i64 n = t.len + c.len; }}\n",
         f
     ));
     ok(&format!(
-        "{}void main() {{ u8 a = 0; Failure[..~32] t = []; i64 p = 0; p @a @@@t = f(); @@a = f(); u8 s = @@f(); }}\n",
+        "{}void main() {{ u8 a = 0; u8[..~32] c = []; Failure[..~32] t = []; i64 p = 0; p @a @|c @*t = f(); @^a = f(); @|c = f(); u8 s = @^f(); }}\n",
         f
     ));
     rejects(
@@ -979,24 +980,48 @@ fn deep_status_destinations() {
         "this call already has a `@` destination",
     );
     rejects(
+        &format!("{}void main() {{ i64 p @|c @|d = f(); }}\n", f),
+        "this call already has a `@|` destination",
+    );
+    rejects(
+        &format!("{}void main() {{ i64 p @@b = f(); }}\n", f),
+        "`@@` is now `@^`",
+    );
+    rejects(
+        &format!("{}void main() {{ i64 p @@@t = f(); }}\n", f),
+        "`@@@` is now `@*`",
+    );
+    rejects(
+        &format!("{}void main() {{ u8 s = @@f(); }}\n", f),
+        "`@@` is now `@^`",
+    );
+    rejects(
         &format!("{}void main() {{ i64 p @@@@t = f(); }}\n", f),
         "`@@@@` isn't a status destination",
     );
     rejects(
-        &format!("{}void main() {{ u8 s = @@@f(); }}\n", f),
-        "`@@@` can't read a status here",
+        &format!("{}void main() {{ u8 s = @*f(); }}\n", f),
+        "`@*` can't read a status here",
     );
     rejects(
-        &format!("{}void main() {{ i64[..>] t = []; i64 p = 0; p @@@t = f(); }}\n", f),
+        &format!("{}void main() {{ u8 s = @|f(); }}\n", f),
+        "`@|` can't read a status here",
+    );
+    rejects(
+        &format!("{}void main() {{ i64[..>] t = []; i64 p = 0; p @*t = f(); }}\n", f),
         "a trail goes into a Failure[..~32], and `t` is i64[..>]",
     );
     rejects(
-        &format!("{}void main() {{ i64 t = 0; i64 p = 0; p @@t = f(); }}\n", f),
+        &format!("{}void main() {{ u8 c = 0; i64 p = 0; p @|c = f(); }}\n", f),
+        "the codes go into a u8[..~32], and `c` is u8",
+    );
+    rejects(
+        &format!("{}void main() {{ i64 t = 0; i64 p = 0; p @^t = f(); }}\n", f),
         "a status goes into a u8, and `t` is i64",
     );
     rejects(
-        &body("u8 s = @@5;"),
-        "`@@` reads the status of something that can fail, and this can't",
+        &body("u8 s = @^5;"),
+        "`@^` reads the status of something that can fail, and this can't",
     );
 }
 

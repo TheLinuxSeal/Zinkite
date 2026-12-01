@@ -2864,7 +2864,7 @@ fn example(name: &str) -> std::path::PathBuf {
 
 /// examples/lisp.zn, fed on stdin. With -i it prints each value and reports each error
 /// on stderr, going on to the next form: an unbound name, a car of a number, division
-/// by zero and integer overflow, each a status nothing read until the `@@` that
+/// by zero and integer overflow, each a status nothing read until the `@^` that
 /// evaluates the form. Without -i, the first error ends the program, naming its line.
 /// The collector frees what a loop makes while what's still reachable survives.
 #[test]
@@ -5104,10 +5104,10 @@ fn valid_utf8_is_strict() {
     );
 }
 
-/// `@@` and `@@@` also catch a failure nothing read inside the call, abandoning it (DESIGN
-/// §7.6): `@` then reads ABANDONED and `@@` the failure itself; the trail says where it was
+/// `@^` and `@*` also catch a failure nothing read inside the call, abandoning it (DESIGN
+/// §7.6): `@` then reads ABANDONED and `@^` the failure itself; the trail says where it was
 /// returned and where nothing read it. Without them, the program stops where nothing read
-/// it. `@` with `@@@` catches the same; `@@` in an expression gives the failure.
+/// it. `@` with `@*` catches the same; `@^` in an expression gives the failure.
 #[test]
 fn deep_reads_catch_what_nothing_read_inside() {
     let r = run(
@@ -5139,19 +5139,19 @@ void show(Failure[..~32] t) {
 void main(string[.] args) {
     string[.] addrs = ["example.com:8080", "example.com", "example.com:http"];
     for (string a : addrs) {
-        i64 p @one @@all @@@t = portOf(a);
+        i64 p @one @^all @*t = portOf(a);
         println("${a}: ${p} ${status.name(one)} ${status.name(all)} ${t.len}");
         show(t);
-        i64 q @one2 @@@t2 = portOf(a);
+        i64 q @one2 @*t2 = portOf(a);
         println("  ${q} ${status.name(one2)} ${t2.len}");
     }
-    u8 s = @@portOf("x:y");
+    u8 s = @^portOf("x:y");
     u8 s1 = @portOf("x");
     i64 v = 0;
     u8 e = 0;
-    v @@e = portOf("x:z");
-    @@e = portOf("x:z");
-    @@_ = portOf("x:z");
+    v @^e = portOf("x:z");
+    @^e = portOf("x:z");
+    @^_ = portOf("x:z");
     println("${s} ${s1} ${e}");
     i64 last = portOf(args[0]);
     println("end");
@@ -5173,10 +5173,77 @@ void main(string[.] args) {
     assert_eq!(r.code, 1);
 }
 
-/// What a call abandoned by `@@` leaves (DESIGN §6.4, §7.6): every `defer` in the functions
+/// `@|c` gives the code of each failure on the way, as the trail has them: the one passed
+/// on and the one that replaced it, nothing when nothing failed, and an index out of range
+/// deep inside, into an array that already exists (DESIGN §7.3).
+#[test]
+fn codes_destination_gives_each_failures_code() {
+    let r = run(
+        r##"i64 parsePort(string s) {
+    i64 n @err = i64.parse(s);
+    if (err) {
+        return #status.INVALID 0;
+    }
+    return n;
+}
+
+i64 portOf(string addr) {
+    i64 colon @none = addr.find(":");
+    if (none) {
+        return #status.MISSING 0;
+    }
+    i64 p @e = parsePort(addr[colon + 1:addr.len]);
+    if (e) {
+        return #status.NOT_FOUND 0;
+    }
+    return p;
+}
+
+i64 deep(i64[..>]& xs) {
+    return xs[5];
+}
+
+void names(u8[..~32] c) {
+    for (u8 k : c) {
+        print(" ${status.name(k)}");
+    }
+    println("");
+}
+
+void main() {
+    i64 p @^last @|c = portOf("a:b");
+    print("${p} ${status.name(last)} ${c.len}:");
+    names(c);
+    i64 q @|c2 @*t2 = portOf("a:b");
+    print("${c2.len} ${t2.len}");
+    for (i64 i = 0; i < c2.len; i++) {
+        print(" ${c2[i] == t2[i].code}");
+    }
+    println("");
+    i64 r @|c3 = portOf("a:80");
+    println("${r} ${c3.len}");
+    i64[..>] xs = [1];
+    u8[..~32] c4 = [7, 7, 7];
+    i64 v = 0;
+    u8 a = 0;
+    v @a @|c4 = deep(xs);
+    print("${status.name(a)} ${c4.len}:");
+    names(c4);
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "0 NOT_FOUND 2: INVALID NOT_FOUND\n2 2 true true\n80 0\nABANDONED 1: RANGE\n"
+    );
+    assert_eq!(r.code, 0);
+}
+
+/// What a call abandoned by `@^` leaves (DESIGN §6.4, §7.6): every `defer` in the functions
 /// it abandons runs, innermost first, seeing the variables as they were when it stopped.
-/// The innermost `@@` catches; a check deep inside, such as an index or a division by zero,
-/// abandons the calls as an unread failure does; a repeat loop with `@@why` ends at one.
+/// The innermost `@^` catches; a check deep inside, such as an index or a division by zero,
+/// abandons the calls as an unread failure does; a repeat loop with `@^why` ends at one.
 #[test]
 fn abandoned_calls_run_their_defers() {
     prints(
@@ -5201,7 +5268,7 @@ i64 middle(i64 i) {
 }
 
 i64 outer(i64 i) {
-    i64 v @@why = middle(i);
+    i64 v @^why = middle(i);
     if (why) {
         log +> 100 + (i64) why;
     }
@@ -5226,13 +5293,13 @@ void main() {
     i64 bad = outer(7);
     println("${bad} ${log}");
     log.clear();
-    i64 n @@all = outer(9);
+    i64 n @^all = outer(9);
     println("${n} ${all} ${log}");
-    i64 d @@e @@@t = divide(1, 0);
+    i64 d @^e @*t = divide(1, 0);
     println("${d} ${status.name(e)} ${t.len} ${t[0].function} ${t[0].line} ${t[0].unread}");
     i64 k = 0;
     i64 hits = 0;
-    while (i64 q : step(k)) @@why {
+    while (i64 q : step(k)) @^why {
         hits++;
         k++;
     }
@@ -5298,15 +5365,15 @@ void show(string what, Failure[..~32] t) {
 }
 
 void main(string[.] args) {
-    i64 a @@e1 @@@t1 = config("x");
+    i64 a @^e1 @*t1 = config("x");
     show("config", t1);
-    i64 b @@e2 @@@t2 = handled("x");
+    i64 b @^e2 @*t2 = handled("x");
     show("handled", t2);
-    i64 c @@e3 @@@t3 = popped();
+    i64 c @^e3 @*t3 = popped();
     show("popped", t3);
-    i64 d @@e4 @@@t4 = items.pop();
+    i64 d @^e4 @*t4 = items.pop();
     show("pop", t4);
-    i64 e @@e5 @@@t5 = down(40);
+    i64 e @^e5 @*t5 = down(40);
     println("down ${t5.len} ${t5[0].line} ${t5[23].line} ${t5[24].line} ${t5[31].line} ${t5[31].code}");
     if (args[0] == "config") { i64 x = config("y"); }
     if (args[0] == "down") { i64 x = down(40); }
@@ -5739,7 +5806,7 @@ void main() {
     println("${b} ${c} ${ps[2].x} ${sum(c)} ${sum(b)} ${sumSlice(c)} ${sumSlice(c[1:3])} ${h.cells}");
     i32[.4] m = make(10);
     bump(m);
-    i32[.4] z @@e = deep();
+    i32[.4] z @^e = deep();
     i32[.4] whole = c[0:4];
     println("${m} ${m == make(10)} ${z.len} ${z} ${e} ${whole}");
     i32[.4] s = [4, 1, 3, 2];
@@ -6072,7 +6139,7 @@ class Box {
 }
 
 void main(string[.] args) {
-    i64 p @err @@@t = portOf("example.com:http");
+    i64 p @err @*t = portOf("example.com:http");
     println("${p} ${status.name(err)} ${t.len} ${t[1].function} ${t[1].line} ${t[1].unread}");
     i64 q @e2 = portOf("example.com:8080");
     @e2 = pushThen(-1);
@@ -6133,7 +6200,7 @@ void main(string[.] args) {
     i64 a @e1 = half(8);
     i64 b @e2 = half(3);
     i64 c @e3 = applyTwice(half, 12);
-    i64 d @e4 @@@t = applyTwice(half, 6);
+    i64 d @e4 @*t = applyTwice(half, 6);
     i64 p @e5 = parse("42");
     i64 q @e6 = parse("x");
     println("${a} ${e1} ${b} ${e2} ${c} ${e3} ${d} ${e4} ${p} ${e5} ${q} ${e6} ${t[0].function}:${t[0].line} ${t[1].function}:${t[1].line}");
@@ -6210,7 +6277,7 @@ fn append_to_capped_arrays() {
 /// zink.thread (STDLIB §10.3): workers spawned from lambdas, with copies of what they
 /// capture, a loop's counter at each spawn included; queues between them, closed to end
 /// the workers' loops; workers that spawn workers; join giving the status a worker's
-/// lambda ended with; `@@` inside a worker; and a worker's growable locals on data
+/// lambda ended with; `@^` inside a worker; and a worker's growable locals on data
 /// stacks of its own.
 #[test]
 fn workers_and_queues() {
@@ -6268,7 +6335,7 @@ void main() {
     u8 st2 = @g.join();
     Worker c = thread.spawn(() => {
         i64[..>] xs = [1, 2, 3];
-        u8 caught = @@seventh(xs);
+        u8 caught = @^seventh(xs);
         println("caught ${status.name(caught)}");
     });
     c.join();

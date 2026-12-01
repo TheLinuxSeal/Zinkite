@@ -4,7 +4,7 @@ Zinkite has no exceptions. Every call returns a `u8` **status** beside its value
 succeeded, and any other number when it failed, saying why. This chapter covers writing a
 status with `#`, reading one with `@`, what a failure leaves in the value, repeat loops that
 run until a call fails, what happens to a failure nothing reads, catching one deep inside a
-call with `@@`, the trail `@@@` gives, and the named codes. The reasons, and the designs that
+call with `@^`, the codes `@|` gives and the trail `@*` gives, and the named codes. The reasons, and the designs that
 were rejected, are in [DESIGN.md §7](../DESIGN.md#7-the-status-code-decided) and
 [Appendix A.2](../DESIGN.md#a2-exceptions).
 
@@ -576,8 +576,8 @@ break gives 0, at 1
 - **The capture** (`@why`) is declared in the enclosing block, since it is read after the
   loop. It holds the nonzero status of the last call, or 0 when a `break` ended the loop.
   With a capture, the body must be a block.
-- **`@@why` after the header** also ends the loop at a failure nothing read inside the call
-  (see [`@@`](#catching-what-nothing-read-)).
+- **`@^why` after the header** also ends the loop at a failure nothing read inside the call
+  (see [`@^`](#catching-what-nothing-read-)).
 - **The call must be able to fail**, or the loop could never end:
 
 ```java
@@ -713,7 +713,7 @@ i64 portOf(string addr) {
 }
 
 i64 config(string addr) {
-    i64 p @@err = portOf(addr);
+    i64 p @^err = portOf(addr);
     if (err) {
         return #224 0;
     }
@@ -736,7 +736,7 @@ example.zn:27: `config` failed with 224, and nothing read its status
 - **The first entry is where the failure started.** Each line after it is a function the
   failure went through, with its line: "returned" where a failing `return` gave it, "passed
   it on" where the same code went up again, and "didn't read" where nothing read it, which
-  abandoned the call (see [`@@`](#catching-what-nothing-read-)). An entry whose code differs
+  abandoned the call (see [`@^`](#catching-what-nothing-read-)). An entry whose code differs
   from the one in the first line names its code, as `INVALID` here.
 - **A failing `return` continues the trail** of the failure the function read last, when
   its code is a status the function read (`return #err v;`, `return ## f();`) or when it is
@@ -748,10 +748,10 @@ example.zn:27: `config` failed with 224, and nothing read its status
   says how many it left out, as `... 10 more`.
 - **A method is named with its class**, as `Account.withdraw`, and a lambda as `lambda`.
 
-## Catching what nothing read: `@@`
+## Catching what nothing read: `@^`
 
 `@` catches one layer: the call's own status, and the checks in the expression. A failure
-that nothing read *inside* the call still stops the program. `@@` catches that too, at any
+that nothing read *inside* the call still stops the program. `@^` catches that too, at any
 depth, and abandons the calls in between:
 
 ```java
@@ -773,9 +773,9 @@ i64 total(i64[..>]& table, i64[.] wanted) {
 
 void main() {
     i64[..>] table = [10, 20, 30];
-    i64 a @@e1 = total(table, [0, 2]);
+    i64 a @^e1 = total(table, [0, 2]);
     println("${a} ${status.name(e1)}");
-    i64 b @@e2 = total(table, [1, 5, 0]);
+    i64 b @^e2 = total(table, [1, 5, 0]);
     println("${b} ${status.name(e2)}");
 }
 ```
@@ -794,30 +794,35 @@ void main() {
 0 RANGE
 ```
 
-- **The innermost `@@` around the calls that led to the failure catches it.** The calls in
+- **The innermost `@^` around the calls that led to the failure catches it.** The calls in
   between are abandoned at the line where it happened: `table[5]` in `lookup`.
 - **Nothing after that line runs in them, except their `defer`s**, innermost first, which
   see their variables as they were. The second `lookup` printed "ends" but not "found".
 - **The value is the zero value**, as when `@` catches.
 - **What they were changing may be left half-changed**: an array they were filling through
-  a `&` parameter, or an object a `mut` method was updating. So `@@` suits a boundary whose
+  a `&` parameter, or an object a `mut` method was updating. So `@^` suits a boundary whose
   work can be thrown away, such as one request of a server, one test, or one command of a
   REPL, more than everyday error handling. `examples/lisp.zn` evaluates each form of its
-  REPL with `value @@failed = lisp.eval(form, NIL);`, so an unbound name or a division by
+  REPL with `value @^failed = lisp.eval(form, NIL);`, so an unbound name or a division by
   zero deep in the interpreter fails that form and the session goes on.
-- **The cost** is only at `@@` itself, which saves a jump point with `setjmp`, a few
+- **The cost** is only at `@^` itself, which saves a jump point with `setjmp`, a few
   nanoseconds, and on the failing path.
 
-### `@`, `@@` and `@@@` together
+### `@`, `@^`, `@|` and `@*` together
 
 The forms can be combined, each at most once, in any order:
 
 | Form | Catches | Gives |
 |---|---|---|
 | `x @a = f();` | `f`'s own failure, and every failure in the expression | `a`: the status |
-| `x @@b = f();` | also a failure nothing read inside `f` | `b`: the outermost failure |
-| `x @@@t = f();` | the same as `@@` | `t`: the trail, a `Failure[..~32]` |
-| `x @a @@b @@@t = f();` and the other pairs | the same as `@@` | each |
+| `x @^b = f();` | also a failure nothing read inside `f` | `b`: the last failure on the way, the outermost |
+| `x @\|c = f();` | the same as `@^` | `c`: each failure's code, a `u8[..~32]` |
+| `x @*t = f();` | the same as `@^` | `t`: the trail, a `Failure[..~32]` |
+| `x @a @^b @\|c @*t = f();`, or any two or three | the same as `@^` | each |
+
+The sigils keep meanings they have elsewhere: `^` is "from the end", as in `a[^1]`, and
+`@^` gives the trail's last failure; `|` strings the codes together, `INVALID | NOT_FOUND`;
+and `*` is all of it. Each is written without a space: `@ ^b` is an error.
 
 ```java
 i64 parsePort(string s) {
@@ -840,15 +845,15 @@ i64 portOf(string addr) {
 void main() {
     string[.] addrs = ["example.com:8080", "example.com", "example.com:http"];
     for (string a : addrs) {
-        i64 p @own @@any @@@trail = portOf(a);
+        i64 p @own @^any @*trail = portOf(a);
         println("${a}: ${p}, own ${status.name(own)}, any ${status.name(any)}, trail ${trail.len}");
         for (Failure f : trail) {
             string how = f.unread ? ", unread" : "";
             println("    ${f.function} ${status.name(f.code)} at ${f.file}:${f.line}${how}");
         }
     }
-    if (@@portOf("x:y")) {
-        println("@@ in an expression: ${status.name(@@portOf("x:y"))}");
+    if (@^portOf("x:y")) {
+        println("@^ in an expression: ${status.name(@^portOf("x:y"))}");
     }
 }
 ```
@@ -860,18 +865,67 @@ example.com: 0, own MISSING, any MISSING, trail 1
 example.com:http: 0, own ABANDONED, any INVALID, trail 2
     parsePort INVALID at example.zn:4
     portOf INVALID at example.zn:14, unread
-@@ in an expression: INVALID
+@^ in an expression: INVALID
 ```
 
-- **`@` alone is the only form that catches one layer.** Any capture with `@@` or `@@@`
-  catches everything, and nothing stops the program.
-- **`a` beside `@@` or `@@@`** is `f`'s own status when `f` finished, and `ABANDONED` (200)
+- **`@` alone is the only form that catches one layer.** Any capture with `@^`, `@|` or
+  `@*` catches everything, and nothing stops the program.
+- **`a` beside the others** is `f`'s own status when `f` finished, and `ABANDONED` (200)
   when a failure nothing read inside it stopped it; `b` is then that failure. So `a` is
   never 0 when something failed, and `a != b` says that `f` was stopped rather than failing
   on its own.
-- **In an expression**, `@@f()` gives what `@@b` would. `@@@` gives an array, so it is only
-  a destination: `u8 t = @@@g(1);` is "`@@@` can't read a status here".
-- **`@@_`** catches and ignores everything.
+- **In an expression**, `@^f()` gives what `@^b` would. `@|` and `@*` give arrays, so they
+  are only destinations: `u8 t = @*g(1);` is "`@*` can't read a status here".
+- **`@^_`** catches and ignores everything.
+- **`@@` and `@@@`** were the spellings of `@^` and `@*` before 2026-11-30, and are errors
+  that say so.
+
+### Just the codes: `@|`
+
+`@|c` gives the code of each failure on the way, first to last, in a `u8[..~32]`: what the
+trail has, without where. A failure passed on as another shows both:
+
+```java
+i64 parsePort(string s) {
+    i64 n @err = i64.parse(s);
+    if (err) {
+        return #status.INVALID 0;
+    }
+    return n;
+}
+
+i64 portOf(string addr) {
+    i64 colon @none = addr.find(":");
+    if (none) {
+        return #status.MISSING 0;
+    }
+    i64 p @err = parsePort(addr[colon + 1:]);
+    if (err) {
+        return #status.NOT_FOUND 0;
+    }
+    return p;
+}
+
+void main() {
+    i64 p @^last @|codes = portOf("example.com:http");
+    print("${status.name(last)}:");
+    for (u8 c : codes) {
+        print(" ${status.name(c)}");
+    }
+    println("");
+}
+```
+
+```output
+NOT_FOUND: INVALID NOT_FOUND
+```
+
+- **`codes[k]` is `t[k].code`** for the trail `@*t` would give, so `codes[^1]` is what `@^`
+  gives, and `codes.len > 0` says whether anything failed.
+- **The codes go into a `u8[..~32]`**, declared with the call or already there. Another
+  type is "the codes go into a u8[..~32], and `c` is u8".
+- **It costs less than a trail**: 40 bytes on the caller's stack instead of about 1.5 KB,
+  and only the codes are copied, when something failed.
 
 ### Failure records
 
@@ -889,8 +943,8 @@ class Failure {
 
 - **The trail goes into a `Failure[..~32]`**, declared with the call or already there.
   Another type is "a trail goes into a Failure[..~32], and `t` is Failure[..~8]".
-- **With `@@@` alone**, `t.len > 0` says whether anything failed, and `t[^1].code` is what
-  `@@` would give.
+- **With `@*` alone**, `t.len > 0` says whether anything failed, and `t[^1].code` is what
+  `@^` would give.
 - **For a call with no value**, the trail has to exist already, as a status variable does in
   `@err = f();`:
 
@@ -913,7 +967,7 @@ void pay(Account& a, i64 amount) {
 void main() {
     Account acct = new Account(50);
     Failure[..~32] trail = [];
-    @@_ @@@trail = pay(acct, 80);
+    @^_ @*trail = pay(acct, 80);
     for (Failure f : trail) {
         println("${f.function} line ${f.line}: ${status.name(f.code)}${f.unread ? ", unread" : ""}");
     }
@@ -982,7 +1036,7 @@ The names the compiler knows, with what `status.message` gives for each:
 | `TYPE` | 197 | | Wrong kind of value | `asI64()` on text in a parsed tree |
 | `GPU` | 198 | | Error 198 | graphics bindings, not written yet |
 | `OUT_OF_DATE` | 199 | | Error 199 | graphics bindings, not written yet |
-| `ABANDONED` | 200 | | Abandoned: a failure inside wasn't read | `@a` beside `@@`, for a call that was stopped |
+| `ABANDONED` | 200 | | Abandoned: a failure inside wasn't read | `@a` beside `@^`, for a call that was stopped |
 
 The `errno` name works as well as the readable one, so `status.ENOENT` is
 `status.NOT_FOUND`. `status.message(code)` gives the description, which for an `errno`
@@ -1136,7 +1190,7 @@ sort: INVALID
   call stops at once and leaves what it was changing part-way, such as an array half
   sorted.
 - **A lambda is a function of its own.** `@` around a call that takes one doesn't catch a
-  failure nothing read in the lambda's body, and `@@` does:
+  failure nothing read in the lambda's body, and `@^` does:
 
 ```java
 i64 sumOf(i64[.] xs, func(i64 => i64) f) {
@@ -1149,9 +1203,9 @@ i64 sumOf(i64[.] xs, func(i64 => i64) f) {
 
 void main() {
     i64[..>] table = [10, 20, 30];
-    i64 a @@e1 = sumOf([0, 1, 2], (i64 i) => table[i]);
+    i64 a @^e1 = sumOf([0, 1, 2], (i64 i) => table[i]);
     println("${a} ${e1}");
-    i64 b @@e2 = sumOf([0, 5], (i64 i) => table[i]);
+    i64 b @^e2 = sumOf([0, 5], (i64 i) => table[i]);
     println("${b} ${status.name(e2)}");
     i64 c @e3 = sumOf([0, 5], (i64 i) => table[i]);
     println("not reached: ${c} ${e3}");
@@ -1282,7 +1336,7 @@ stat: /nonexistent/a.txt: No such file or directory
 
 ### A boundary that survives failures
 
-A loop that handles requests, commands or tests one at a time puts `@@` around each, so
+A loop that handles requests, commands or tests one at a time puts `@^` around each, so
 one that fails anywhere inside is reported and the loop goes on:
 
 ```java
@@ -1312,7 +1366,7 @@ void main() {
     Command[.] script = [new Command("set", 2), new Command("set", 9), new Command("div", 0),
                          new Command("jump", 1), new Command("div", 5)];
     for (Command& c : script) {
-        i64 v @@err = run(c);
+        i64 v @^err = run(c);
         if (err) {
             println("${c.name} ${c.arg}: ${status.message(err)}");
             continue;
@@ -1333,5 +1387,5 @@ memory [0, 0, 1, 0]
 ```
 
 `run` checks nothing: an index out of range or a division by zero fails where it happens,
-and the `@@` in the loop catches it. Without the `@@`, the second command would stop the
+and the `@^` in the loop catches it. Without the `@^`, the second command would stop the
 program.

@@ -1292,7 +1292,7 @@ leave 2
 - **A deferred call that can fail needs its status read or discarded**, as any call does:
   `defer @_ = f.close();`. Otherwise a failure stops the program when the block ends.
 - **It doesn't run when the program stops** on a failure nothing read. It does run when
-  `@@` abandons the call it is in ([Errors and statuses](07-errors.md)).
+  `@^` abandons the call it is in ([Errors and statuses](07-errors.md)).
 - **There is no conditional `defer`**: one inside an `if` runs when the `if`'s block ends.
   Cleanup that only one path needs is written at the end of the function instead.
 - **`delete` is reserved**: declaring `delete()` is an error, "`delete` is reserved: there

@@ -10,7 +10,7 @@
 // fields they don't use.
 //
 // The parser has an error path it never takes on this input: a failing `return`
-// that nothing reads, which would abandon the parse at the `@@` in main (DESIGN
+// that nothing reads, which would abandon the parse at the `@^` in main (DESIGN
 // §7.6), as Goose's `return ... from parse_all` does. On this input it costs one
 // predictable branch after each call. The nodes are in a static array, as
 // Goose's are in a global.
@@ -130,7 +130,7 @@ void main() {
     u64 seed = 12345;
     for (i64 i = 0; i < N; i++) { seed = gen(DEPTH, seed); }
     Node&[..>] roots = [];
-    i64 nroots @@err = parseAll(roots);
+    i64 nroots @^err = parseAll(roots);
     println("${text.len}");
     println("${pool.len}");
     println("${nroots}");

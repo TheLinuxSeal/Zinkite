@@ -474,7 +474,7 @@ root World {
 
     // Reads what save wrote. A world of another size, or a block id this program doesn't
     // know, fails with INVALID. A short file fails too, where it reads past the end: no
-    // status is read there, so the failure leaves this call, and `@@` in main catches it.
+    // status is read there, so the failure leaves this call, and `@^` in main catches it.
     mut void load(string data, Player& p) {
         (string header, string body) = data.splitFirst("\n");
         string[..>] f = header.split(" ");
@@ -1578,7 +1578,7 @@ u8 main(string[.] args) {
     if (worldFile != "") {
         u8[.] data @missing = File.readAll(worldFile);
         if (!missing) {
-            u8 bad = @@world.load(data, player);
+            u8 bad = @^world.load(data, player);
             if (bad) {
                 errprintln("quarry: ${worldFile} isn't a world this program wrote (${status.message(bad)})");
                 return 1;
@@ -1706,7 +1706,7 @@ u8 main(string[.] args) {
                 } else if (key == SDL_SCANCODE_F2) {
                     u8[.] file = "quarry-${shots}.ppm";
                     shots++;
-                    u8 failed = @@screenshot(view, file);
+                    u8 failed = @^screenshot(view, file);
                     if (failed) { errprintln("quarry: can't write ${file}: ${status.message(failed)}"); }
                     else { println("wrote ${file}"); }
                 } else if (key == SDL_SCANCODE_F3) {
@@ -1788,7 +1788,7 @@ u8 main(string[.] args) {
             fpsTime = 0.0;
         }
         if (shot != "" && frame >= frames) {
-            u8 failed = @@screenshot(view, shot);
+            u8 failed = @^screenshot(view, shot);
             if (failed) {
                 errprintln("quarry: can't write ${shot}: ${status.message(failed)}");
                 SDL_Quit();
@@ -1803,7 +1803,7 @@ u8 main(string[.] args) {
     if (worldFile != "") {
         u8[..>] out = [];
         world.save(out, player);
-        u8 failed = @@File.writeAll(worldFile, out);
+        u8 failed = @^File.writeAll(worldFile, out);
         if (failed) {
             errprintln("quarry: can't save ${worldFile}: ${status.message(failed)}");
             SDL_Quit();

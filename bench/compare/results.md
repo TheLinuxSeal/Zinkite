@@ -238,7 +238,7 @@ Generate, parse and evaluate N small arithmetic expressions, a third of them mal
 
 | implementation | N=100000 | N=400000 | N=1600000 | MB at N=1600000 |
 |---|---:|---:|---:|---:|
-| zinkite local array + @@ | 49.9 | 173 | 646 | 1.7 |
+| zinkite local array + @^ | 49.9 | 173 | 646 | 1.7 |
 | zinkite local array + @ and # | 51.5 | 159 | 626 | 1.7 |
 | goose local pool + return from | 46.6 | 176 | 701 | 1.9 |
 | cpp unique_ptr + exceptions | 183 | 702 | 2800 | 3.9 |

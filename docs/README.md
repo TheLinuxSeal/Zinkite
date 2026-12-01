@@ -31,7 +31,7 @@ hello, world
 | 4 | [Arrays](04-arrays.md) | the slot grammar, every kind of array, operators, indexing, slices and writable views, sorting and the other methods |
 | 5 | [Memory and references](05-memory.md) | data stacks, copies and references, roots and lifetimes, removals, variable-size records, links, roots with several arrays |
 | 6 | [Classes, interfaces and generics](06-classes.md) | classes, constructors, visibility, `mut`, `final` fields, statics and constants, interfaces, enums, generics and bounds, `packed`, `defer` |
-| 7 | [Errors and statuses](07-errors.md) | the status code: `#`, `@`, `@@`, `@@@`, repeat loops, failures nothing reads, named codes |
+| 7 | [Errors and statuses](07-errors.md) | the status code: `#`, `@`, `@^`, `@\|`, `@*`, repeat loops, failures nothing reads, named codes |
 | 8 | [Functions and lambdas](08-functions.md) | functions, overloading, lambdas and function types, multiple results, recursion |
 | 9 | [Maps, sets, pools and iterators](09-collections.md) | `hashmap`, `hashset`, `pool` and `Handle`, iterators and for-each |
 | 10 | [Programs, packages and building](10-programs.md) | script files and packages, imports, settings, `#if`, static initialization, the `zink` command, `simd` |
