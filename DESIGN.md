@@ -1,7 +1,7 @@
 # Zinkite Language Design Notes
 
 > **Name:** Zinkite. The command is `zink` and source files end in `.zn`. Zinkite is a variant spelling of zincite, the zinc oxide mineral: Rust is iron oxide, and zinc is what keeps iron from rusting.
-> **Updated:** 2026-11-19. Zinkite now uses a Goose-style memory model: no heap, data stacks freed when their scope ends, values stored inline. The previous design (reference counting with `owned`, `owner` and `weak` references) is kept in full in `DESIGN-refcount.md` and summarized in Appendix A.1. Superseded and rejected ideas are kept in Appendix A with the reasons.
+> **Updated:** 2026-11-19. Zinkite now uses a Goose-style memory model: no heap, data stacks freed when their scope ends, values stored inline. The previous design (reference counting with `owned`, `owner` and `weak` references) is kept in full in `old/DESIGN-refcount.md` and summarized in Appendix A.1. Superseded and rejected ideas are kept in Appendix A with the reasons.
 
 **Status labels**
 - **Decided**: settled.
@@ -87,7 +87,7 @@ Left out to stay light: inheritance, exceptions, destructors, reflection, dynami
 | Slices | `a[i:j]`, `a[i:]`, `a[:j]`, `a[:]`; `T[:]` is a read-only view and `T[:]&` a writable one; an array converts to a slice wherever one is expected | Decided | 4.10 |
 | Name | Zinkite; command `zink`, source files `.zn` | Decided | — |
 | `zink run` | Compiles to a cached native binary with the system C compiler, then `exec`s it | Decided | 14.4 |
-| Grammar | `GRAMMAR.md`, version 2 (version 1 kept in `GRAMMAR-refcount.md`) | Decided | `GRAMMAR.md` |
+| Grammar | `GRAMMAR.md`, version 2 (version 1 kept in `old/GRAMMAR-refcount.md`) | Decided | `GRAMMAR.md` |
 
 ---
 
@@ -1703,13 +1703,13 @@ Rules:
 - **Cache location.** `$XDG_CACHE_HOME/zink/`, or `~/.cache/zink/` if that is unset. The directory is created with mode 0700 and must be owned by the user, so another user can't plant a binary that `zink run` would execute.
 - **Atomic writes.** Writing to a temporary file and renaming it means two runs at once never see a half-written binary; if both compile, the second rename harmlessly replaces the first.
 - **Cost.** The first run pays for compilation: about a quarter of a second for a small script, most of it the C compiler (150–250 ms with clang or gcc, measured on 2026-11-20). Compiling the runtime once and caching it is the first thing to try if that needs to be faster (§17). Later runs cost a hash of the sources plus about 1 ms of startup.
-- Compiling in memory and jumping into it, and running on a VM by default, were considered and rejected (`DESIGN-refcount.md`, Appendix A.19).
+- Compiling in memory and jumping into it, and running on a VM by default, were considered and rejected (`old/DESIGN-refcount.md`, Appendix A.19).
 
 ---
 
 ## 15. Performance
 
-Measured on 2026-11-17 with hand-written C models of both designs (`bench/records.c`, `bench/gap_buffer.c`): Xeon W-2195 with a 25 MB L3, `cc -O2`, one run each. Every layout produced identical results.
+Measured on 2026-11-17 with hand-written C models of both designs (`old/bench/records.c`, `bench/gap_buffer.c`): Xeon W-2195 with a 25 MB L3, `cc -O2`, one run each. Every layout produced identical results.
 
 **Records**: parse "id,name,qty,cents" lines, scan, sort by name, scan again, free. Nanoseconds per record:
 
@@ -1810,7 +1810,7 @@ Measured on 2026-11-17 with hand-written C models of both designs (`bench/record
 - **Java**: the syntax; compact source files for script files.
 - **Gap buffers** (Emacs and other editors): the cursor layout's index array is a gap buffer.
 - **Fredman & Saks**, "The Cell Probe Complexity of Dynamic Data Structures" (STOC 1989): the lower bound for indexing with inserts (§4.4).
-- Prior art for the previous design (Swift, Nim, Lobster, Vale, CPython, Bacon & Rajan) is listed in `DESIGN-refcount.md`.
+- Prior art for the previous design (Swift, Nim, Lobster, Vale, CPython, Bacon & Rajan) is listed in `old/DESIGN-refcount.md`.
 
 ---
 
@@ -2073,7 +2073,7 @@ Objects on a heap, each with a 16-byte header and a 64-bit count, freed on the l
 - `borrow` and `fresh` modes and `take`/`replace` moved ownership;
 - destructors ran in two phases.
 
-It is kept in full, with its own Appendix A of alternatives (trial deletion, the referrer table A.2, the hybrid A.24 and others), in `DESIGN-refcount.md`.
+It is kept in full, with its own Appendix A of alternatives (trial deletion, the referrer table A.2, the hybrid A.24 and others), in `old/DESIGN-refcount.md`.
 
 Superseded on 2026-11-17. The benchmarks in §15 showed it 1.2–3.2× slower on a records workload, mostly from per-object memory and freeing, and the syntax (`owned`, `owner`, `weak`, `borrow`, `fresh`) was felt to be too complex. What was given up:
 - objects that point at each other freely;
@@ -2082,7 +2082,7 @@ Superseded on 2026-11-17. The benchmarks in §15 showed it 1.2–3.2× slower on
 - memory that comes back as soon as it is unused, in long-running programs.
 
 ### A.2 Exceptions
-The previous design used Java's `try`/`catch`/`finally`/`throw`, with `Error` for bugs and `Exception` for expected failures (`DESIGN-refcount.md` §12.7). Replaced by the status code (§7) and by stopping the program on bugs (§7.6), so nothing is thrown, and only `@^` unwinds (§7.6). What was lost: an exception could carry a message and details with the error. A status carries only the reason (§7.7), and `@*` where it went; the caller writes the message.
+The previous design used Java's `try`/`catch`/`finally`/`throw`, with `Error` for bugs and `Exception` for expected failures (`old/DESIGN-refcount.md` §12.7). Replaced by the status code (§7) and by stopping the program on bugs (§7.6), so nothing is thrown, and only `@^` unwinds (§7.6). What was lost: an exception could carry a message and details with the error. A status carries only the reason (§7.7), and `@*` where it went; the caller writes the message.
 
 ### A.3 Goose's multi-frame return
 `return err from load` returns from several frames at once, checked statically, with no unwinder and no `Result` type. Considered as the error mechanism and not chosen: a status per call was preferred.

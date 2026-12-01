@@ -1,7 +1,7 @@
 # Zinkite Grammar (v2)
 
 > Companion to `DESIGN.md`. It covers everything marked Decided there. Features still Open are listed in §8 and are not in this grammar yet.
-> **Updated:** 2026-11-19. Version 2 is for the Goose-style design: slot-grammar arrays, `T&` references, the status code (`#` and `@`), interfaces without inheritance, `=>` for lambdas and cases, and no exceptions. Version 1, for the reference-counting design, is kept in `GRAMMAR-refcount.md`.
+> **Updated:** 2026-11-19. Version 2 is for the Goose-style design: slot-grammar arrays, `T&` references, the status code (`#` and `@`), interfaces without inheritance, `=>` for lambdas and cases, and no exceptions. Version 1, for the reference-counting design, is kept in `old/GRAMMAR-refcount.md`.
 
 **Notation**
 - `rule = ... ;` defines a rule.

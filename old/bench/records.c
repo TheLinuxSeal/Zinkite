@@ -19,7 +19,7 @@
 //   fresh:  every round gets newly mapped memory, like one CLI run
 //   reused: memory is reused round after round, like a long-running host
 //
-// Build: cc -O2 -o records bench/records.c
+// Build: cc -O2 -o records old/bench/records.c
 
 #define _GNU_SOURCE
 #include <stddef.h>
