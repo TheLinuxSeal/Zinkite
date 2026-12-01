@@ -881,15 +881,18 @@ F math.atan2(F y, F x)
 F math.floor(F x)       ceil, trunc, round (half away from zero)
 math.PI, math.TAU, math.E
 
-<T implements int> T math.gcd(T a, T b)
-<T implements int> T math.lcm(T a, T b)                 // overflow stops the program
-<T implements int> T math.ipow(T base, i64 exp)         // overflow stops the program
-<T implements int> T math.isqrt(T x)
+<T implements int> T math.gcd(T a, T b)                 // RANGE: gcd(i64.MIN, 0), as the result doesn't fit
+<T implements int> T math.lcm(T a, T b)                 // RANGE when the result doesn't fit
+<T implements int> T math.ipow(T base, i64 exp)         // RANGE when the result doesn't fit; INVALID for exp < 0
+<T implements int> T math.isqrt(T x)                    // the largest r with r * r <= x; INVALID for x < 0
+<T implements int> T[..~B] math.primeFactors(T n)       // ascending, repeated: 360 gives [2, 2, 2, 3, 3, 5]; INVALID for n < 1
 i64 math.roundToI64(f64 x)          // RANGE for NaN, infinities and values outside i64
 ```
 
 - **The float functions are generic over `f32` and `f64`**, not overloaded: `<F implements float> F math.sqrt(F x)`.
 - **They follow IEEE 754 and never stop the program**: `math.sqrt(-1.0)` is NaN.
+- **`primeFactors` finds the factors of any integer type.** Small primes go by trial division, the rest by Brent's form of Pollard's rho, and each factor is tested with Baillie-PSW, which is exact below 2^64 and has no known counterexample above. A perfect power is taken apart directly. For a 64-bit type it takes a few milliseconds at most. For `i128` and `u128` the time grows with the square root of the second-largest prime factor: a 54-bit prime times a 65-bit one took 12 seconds, and two primes near 2^64 would take minutes. The result has a slot for each of T's bits, `B` above: an `i64[..~64]` for an `i64`, a `u8[..~8]` for a `u8`, more than any of its values has factors (2^63 has 63). In a generic body over `int` it's `[..~128]`, for the widest, as `hex()` sizes its text by its receiver. `1` gives none.
+- **The integer functions are exact** for every integer type, `i128` and `u128` included. `gcd` and `lcm` are never negative, `gcd(0, 0)` and `lcm(0, x)` are 0, and `ipow(x, 0)` is 1. A result the type can't hold fails with `RANGE`, as `+#` does, rather than wrap. There is no power operator: `**` would need `#` and `|` forms, and a wrapping power is rarely what anyone wants (DESIGN §9.2).
 
 Bit operations, as methods on every integer type:
 ```

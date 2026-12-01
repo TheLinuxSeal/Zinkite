@@ -1349,6 +1349,322 @@ static ZR_UNUSED zr_res_f64 zr_parse_f64(zr_slice s, int32_t single) {
     return r;
 }
 
+/* math.gcd, lcm, ipow and isqrt (STDLIB §8.1), for every integer type: the generated code
+ * passes magnitudes widened to 128 bits, and the largest magnitude the caller's type can
+ * give, and converts the result back. 0, or RANGE when the result doesn't fit. */
+static ZR_UNUSED zr_u128 zr_mag128(zr_i128 v) { return v < 0 ? (zr_u128)0 - (zr_u128)v : (zr_u128)v; }
+
+static ZR_UNUSED zr_u128 zr_gcd128(zr_u128 a, zr_u128 b) {
+    while (b) {
+        zr_u128 t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+static ZR_UNUSED uint8_t zr_lcm128(zr_u128 a, zr_u128 b, zr_u128 most, zr_u128 *out) {
+    if (!a || !b) { *out = 0; return 0; }
+    zr_u128 m;
+    if (__builtin_mul_overflow(a / zr_gcd128(a, b), b, &m) || m > most) return 34;
+    *out = m;
+    return 0;
+}
+
+/* b^e by squaring. A square that passes `most` is needed by what's left of e whenever b is
+ * 2 or more, so it's already too big then. */
+static ZR_UNUSED uint8_t zr_ipow128(zr_u128 b, int64_t e, zr_u128 most, zr_u128 *out) {
+    zr_u128 r = 1;
+    while (e) {
+        if ((e & 1) && (__builtin_mul_overflow(r, b, &r) || r > most)) return 34;
+        e >>= 1;
+        if (e && (__builtin_mul_overflow(b, b, &b) || b > most)) return 34;
+    }
+    *out = r;
+    return 0;
+}
+
+/* The largest r with r * r <= x: from the double's square root, exact to within one below
+ * 2^64, or bit by bit above it, where the double is too coarse. */
+static ZR_UNUSED zr_u128 zr_isqrt128(zr_u128 x) {
+    if (x < 2) return x;
+    zr_u128 r;
+    if (x >> 64 == 0) {
+        r = (zr_u128)sqrt((double)x);
+        if (r == 0) r = 1;
+    } else {
+        r = 0;
+        for (int k = 63; k >= 0; k--) {
+            zr_u128 t = r | ((zr_u128)1 << k);
+            if (t <= x / t) r = t;
+        }
+    }
+    while (r > x / r) r--;
+    while (r + 1 <= x / (r + 1)) r++;
+    return r;
+}
+
+/* math.primeFactors (STDLIB §8.1). Small primes go by trial division, and what is left is
+ * split by Brent's form of Pollard's rho, each part tested with Baillie-PSW: a strong
+ * test to base 2 and a strong Lucas test, exact below 2^64 and with no known
+ * counterexample above. The arithmetic is Montgomery's, on 128 bits, so every integer
+ * type works; a 128-bit number made of two large primes can take a long time. */
+typedef struct { zr_u128 hi, lo; } zr_w256;
+
+static zr_w256 zr_mul256(zr_u128 a, zr_u128 b) {
+    uint64_t a0 = (uint64_t)a, a1 = (uint64_t)(a >> 64), b0 = (uint64_t)b, b1 = (uint64_t)(b >> 64);
+    zr_u128 p00 = (zr_u128)a0 * b0, p01 = (zr_u128)a0 * b1, p10 = (zr_u128)a1 * b0, p11 = (zr_u128)a1 * b1;
+    zr_u128 mid = (p00 >> 64) + (uint64_t)p01 + (uint64_t)p10;
+    zr_w256 r = {p11 + (p01 >> 64) + (p10 >> 64) + (mid >> 64), (mid << 64) | (uint64_t)p00};
+    return r;
+}
+
+static zr_u128 zr_addmod(zr_u128 a, zr_u128 b, zr_u128 n) {
+    zr_u128 s = a + b;
+    return s < a || s >= n ? s - n : s;
+}
+
+static zr_u128 zr_submod(zr_u128 a, zr_u128 b, zr_u128 n) { return a >= b ? a - b : a + (n - b); }
+
+/* Modulo an odd n > 1, with R = 2^128: -1/n mod R, R mod n (1 in this form), R^2 mod n. */
+typedef struct { zr_u128 n, ninv, one, r2; } zr_mont;
+
+static zr_mont zr_mont_new(zr_u128 n) {
+    zr_mont m;
+    m.n = n;
+    zr_u128 x = n; /* right to 3 bits, since n * n is 1 mod 8; each step doubles them */
+    for (int i = 0; i < 6; i++) x *= 2 - n * x;
+    m.ninv = (zr_u128)0 - x;
+    m.one = ((zr_u128)0 - n) % n;
+    zr_u128 r2 = m.one;
+    for (int i = 0; i < 128; i++) r2 = zr_addmod(r2, r2, n);
+    m.r2 = r2;
+    return m;
+}
+
+/* t / R mod n, for t < n * R. */
+static zr_u128 zr_redc(const zr_mont *m, zr_w256 t) {
+    zr_u128 q = t.lo * m->ninv;
+    zr_w256 qn = zr_mul256(q, m->n);
+    zr_u128 h = t.hi + qn.hi;
+    int over = h < t.hi;
+    zr_u128 h2 = h + (zr_u128)(t.lo != 0);
+    over |= h2 < h;
+    return over || h2 >= m->n ? h2 - m->n : h2;
+}
+
+static zr_u128 zr_mmul(const zr_mont *m, zr_u128 a, zr_u128 b) { return zr_redc(m, zr_mul256(a, b)); }
+static zr_u128 zr_to_mont(const zr_mont *m, zr_u128 a) { return zr_redc(m, zr_mul256(a % m->n, m->r2)); }
+
+static zr_u128 zr_mpow(const zr_mont *m, zr_u128 b, zr_u128 e) {
+    zr_u128 r = m->one;
+    while (e) {
+        if (e & 1) r = zr_mmul(m, r, b);
+        b = zr_mmul(m, b, b);
+        e >>= 1;
+    }
+    return r;
+}
+
+/* Half of x modulo the odd n, without overflowing. */
+static zr_u128 zr_halfmod(zr_u128 x, zr_u128 n) { return x & 1 ? (x >> 1) + (n >> 1) + 1 : x >> 1; }
+
+static int zr_jacobi(zr_u128 a, zr_u128 n) {
+    int j = 1;
+    a %= n;
+    while (a) {
+        while (!(a & 1)) {
+            a >>= 1;
+            unsigned r = (unsigned)(n & 7);
+            if (r == 3 || r == 5) j = -j;
+        }
+        zr_u128 t = a;
+        a = n;
+        n = t;
+        if ((a & 3) == 3 && (n & 3) == 3) j = -j;
+        a %= n;
+    }
+    return n == 1 ? j : 0;
+}
+
+/* A strong probable prime to base 2. */
+static int zr_sprp2(const zr_mont *m) {
+    zr_u128 d = m->n - 1, minus = m->n - m->one;
+    int s = 0;
+    while (!(d & 1)) {
+        d >>= 1;
+        s++;
+    }
+    zr_u128 x = zr_mpow(m, zr_addmod(m->one, m->one, m->n), d);
+    if (x == m->one || x == minus) return 1;
+    for (int i = 1; i < s; i++) {
+        x = zr_mmul(m, x, x);
+        if (x == minus) return 1;
+        if (x == m->one) return 0;
+    }
+    return 0;
+}
+
+/* A strong Lucas probable prime, with Selfridge's parameters: the first D of 5, -7, 9,
+ * -11, ... with (D/n) = -1, P = 1 and Q = (1 - D) / 4. A square has no such D. */
+static int zr_slprp(const zr_mont *m) {
+    zr_u128 n = m->n, r = zr_isqrt128(n);
+    if (r * r == n) return 0;
+    int64_t D = 5;
+    for (;;) {
+        zr_u128 a = D > 0 ? (zr_u128)D % n : n - (zr_u128)(-D) % n;
+        int j = zr_jacobi(a, n);
+        if (j == -1) break;
+        if (j == 0) return 0;
+        D = D > 0 ? -(D + 2) : -D + 2;
+    }
+    int64_t Q = (1 - D) / 4;
+    zr_u128 Dm = zr_to_mont(m, D > 0 ? (zr_u128)D : n - (zr_u128)(-D) % n);
+    zr_u128 Qm = zr_to_mont(m, Q >= 0 ? (zr_u128)Q : n - (zr_u128)(-Q) % n);
+    /* n + 1 = d * 2^s, with d odd; n is odd, so n + 1 doesn't overflow unless n = 2^128 - 1,
+     * which has small factors and never comes here. */
+    zr_u128 d = n + 1;
+    int s = 0;
+    while (!(d & 1)) {
+        d >>= 1;
+        s++;
+    }
+    int top = 127;
+    while (!((d >> top) & 1)) top--;
+    zr_u128 U = m->one, V = m->one, Qk = Qm;
+    for (int b = top - 1; b >= 0; b--) {
+        U = zr_mmul(m, U, V);
+        V = zr_submod(zr_mmul(m, V, V), zr_addmod(Qk, Qk, n), n);
+        Qk = zr_mmul(m, Qk, Qk);
+        if ((d >> b) & 1) {
+            zr_u128 u2 = zr_halfmod(zr_addmod(U, V, n), n);
+            V = zr_halfmod(zr_addmod(zr_mmul(m, Dm, U), V, n), n);
+            U = u2;
+            Qk = zr_mmul(m, Qk, Qm);
+        }
+    }
+    if (U == 0 || V == 0) return 1;
+    for (int i = 1; i < s; i++) {
+        V = zr_submod(zr_mmul(m, V, V), zr_addmod(Qk, Qk, n), n);
+        Qk = zr_mmul(m, Qk, Qk);
+        if (V == 0) return 1;
+    }
+    return 0;
+}
+
+/* Whether an odd n with no factor below 1000 is prime. */
+static int zr_bpsw(zr_u128 n) {
+    if (n < 1000000) return 1;
+    zr_mont m = zr_mont_new(n);
+    return zr_sprp2(&m) && zr_slprp(&m);
+}
+
+/* A factor of an odd composite n other than 1 and n: Brent's form of Pollard's rho on
+ * x^2 + c, with the differences multiplied 128 at a time between gcds. */
+static zr_u128 zr_rho(zr_u128 n) {
+    zr_mont m = zr_mont_new(n);
+    for (zr_u128 c0 = 1;; c0++) {
+        zr_u128 c = zr_to_mont(&m, c0), y = zr_to_mont(&m, 2), x = y, ys = y, q = m.one, g = 1;
+        uint64_t r = 1;
+        do {
+            x = y;
+            for (uint64_t i = 0; i < r; i++) y = zr_addmod(zr_mmul(&m, y, y), c, n);
+            for (uint64_t k = 0; k < r && g == 1; k += 128) {
+                ys = y;
+                uint64_t lim = r - k < 128 ? r - k : 128;
+                for (uint64_t i = 0; i < lim; i++) {
+                    y = zr_addmod(zr_mmul(&m, y, y), c, n);
+                    q = zr_mmul(&m, q, x > y ? x - y : y - x);
+                }
+                g = zr_gcd128(q, n);
+            }
+            r *= 2;
+        } while (g == 1);
+        if (g == n) {
+            do {
+                ys = zr_addmod(zr_mmul(&m, ys, ys), c, n);
+                g = zr_gcd128(x > ys ? x - ys : ys - x, n);
+            } while (g == 1);
+        }
+        if (g != n) return g;
+    }
+}
+
+/* Whether r^k <= x, without overflowing. */
+static int zr_pow_le(zr_u128 r, int k, zr_u128 x) {
+    zr_u128 p = 1;
+    for (int i = 0; i < k; i++)
+        if (__builtin_mul_overflow(p, r, &p) || p > x) return 0;
+    return 1;
+}
+
+/* r when x is r^k for one of the prime k a number with no factor below 1000 can have
+ * (1000^13 passes 2^128), setting *k; 0 when it's no such power. Rho would need about
+ * the square root of r's smallest factor in steps, where this needs none. */
+static zr_u128 zr_perfect_power(zr_u128 x, int *k) {
+    static const int ks[] = {2, 3, 5, 7, 11};
+    for (int i = 0; i < 5; i++) {
+        int e = ks[i];
+        zr_u128 r = e == 2 ? zr_isqrt128(x) : (zr_u128)pow((double)x, 1.0 / e);
+        while (r > 1 && !zr_pow_le(r, e, x)) r--;
+        while (zr_pow_le(r + 1, e, x)) r++;
+        if (r > 1 && zr_pow_le(r, e, x) && !zr_pow_le(r, e, x - 1)) {
+            *k = e;
+            return r;
+        }
+    }
+    return 0;
+}
+
+/* The prime factors of n >= 1, ascending and repeated, into f, which has room for 128,
+ * enough below 2^128; how many. */
+static ZR_UNUSED int zr_prime_factors(zr_u128 n, zr_u128 *f) {
+    int k = 0;
+    while (n > 1 && !(n & 1)) {
+        f[k++] = 2;
+        n >>= 1;
+    }
+    if (n >> 64 == 0) {
+        uint64_t v = (uint64_t)n;
+        for (uint64_t p = 3; p < 1000 && p * p <= v; p += 2)
+            while (v % p == 0) {
+                f[k++] = p;
+                v /= p;
+            }
+        n = v;
+    } else {
+        for (zr_u128 p = 3; p < 1000; p += 2)
+            while (n % p == 0) {
+                f[k++] = p;
+                n /= p;
+            }
+    }
+    zr_u128 todo[128];
+    int t = 0;
+    if (n > 1) todo[t++] = n;
+    while (t) {
+        zr_u128 v = todo[--t];
+        int e = 0;
+        zr_u128 r;
+        if (zr_bpsw(v)) {
+            f[k++] = v;
+        } else if ((r = zr_perfect_power(v, &e))) {
+            for (int i = 0; i < e; i++) todo[t++] = r;
+        } else {
+            zr_u128 d = zr_rho(v);
+            todo[t++] = d;
+            todo[t++] = v / d;
+        }
+    }
+    for (int i = 1; i < k; i++)
+        for (int j = i; j > 0 && f[j - 1] > f[j]; j--) {
+            zr_u128 x = f[j];
+            f[j] = f[j - 1];
+            f[j - 1] = x;
+        }
+    return k;
+}
+
 /* compareNatural (STDLIB §3.3): runs of ASCII digits compare by value, everything else
  * byte by byte, as `ls -v` does; equal numbers written differently fall back to bytes. */
 static ZR_UNUSED int32_t zr_cmp_natural(zr_slice a, zr_slice b) {

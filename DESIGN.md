@@ -1250,6 +1250,7 @@ void main(string[.] args) {
 
   Bringing `+%` back as another spelling of `+`, to fill the table's one gap, was considered and not done: it would be two spellings of one operation, which the compiler couldn't tell apart, and so a choice of style that code would differ on.
 - **`a.divOr(b, 0)`** gives 0 instead of dividing by zero.
+- **No power operator** (2026-11-30). `**` would need `#` and `|` forms like `*`, and its plain form would have to wrap, where a wrapping power is almost never wanted (`2 ** 64` is 0); `-2 ** 2` and right-associativity are traps other languages split on; and `x ** n` with an `f64` `x` and an `i64` `n` would need its own rule beside the mixing one. Java, C#, Go, Rust, Swift and Kotlin do without one. Powers are `math.pow(x, y)` for floats and `math.ipow(b, n)` for integers, which fails with `RANGE` when the result doesn't fit (`STDLIB.md` §8.1).
 - **Saturating is written explicitly**: `+|`, `-|`, `*|`, and compound forms such as `+|=`. The cursor operators use `^` (§4.8), so the two don't clash.
 - **Mixing integer types** (Decided). An arithmetic or bitwise operator on two different integer types works when one type holds every value of the other (§9.1), and the result has that type. Otherwise it's a compile error that suggests a cast. A third, wider type is never chosen.
   ```

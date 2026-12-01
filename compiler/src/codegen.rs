@@ -3946,6 +3946,71 @@ impl<'p, 'a> Gen<'p, 'a> {
         format!("zu{}", k)
     }
 
+    /// `math.gcd`, `lcm`, `ipow` or `isqrt` of `vs` for the integer type `p` (STDLIB
+    /// §8.1), as a result with a status: the runtime works on magnitudes in 128 bits and
+    /// gets the largest one `p` can give, which for a negative result is one more.
+    fn int_math(&mut self, name: &str, p: Prim, vs: &[String], span: Span) -> String {
+        let tc = prim_c(p);
+        let rt = self.result_ty(&Ty::Prim(p), span);
+        let (_, hi) = min_max(p);
+        let sgn = signed(p);
+        let mag = |v: &str| {
+            if sgn {
+                format!("zr_mag128((zr_i128)({}))", v)
+            } else {
+                format!("((zr_u128)({}))", v)
+            }
+        };
+        let most = format!("((zr_u128){})", hi);
+        let body = match name {
+            "gcd" => format!(
+                "zr_u128 _g = zr_gcd128({}, {}); if (_g > {most}) _r.s = 34; else _r.v = ({tc})_g;",
+                mag("_a"),
+                mag("_b")
+            ),
+            "lcm" => format!(
+                "zr_u128 _m = 0; _r.s = zr_lcm128({}, {}, {most}, &_m); if (!_r.s) _r.v = ({tc})_m;",
+                mag("_a"),
+                mag("_b")
+            ),
+            // A negative base to an odd power is negative, and may reach the type's MIN.
+            "ipow" => {
+                let neg = if sgn { "_a < 0 && (_b & 1)" } else { "0" };
+                format!(
+                    "if (_b < 0) _r.s = 22; else {{ int _neg = {neg}; zr_u128 _m = 0; _r.s = zr_ipow128({}, (int64_t)_b, {most} + (zr_u128)_neg, &_m); if (!_r.s) _r.v = _neg ? ({tc})((zr_u128)0 - _m) : ({tc})_m; }}",
+                    mag("_a")
+                )
+            }
+            _ => {
+                let neg = if sgn { "_a < 0" } else { "0" };
+                format!(
+                    "if ({neg}) _r.s = 22; else _r.v = ({tc})zr_isqrt128({});",
+                    mag("_a")
+                )
+            }
+        };
+        let b = if vs.len() > 1 {
+            let bt = if name == "ipow" { "int64_t" } else { tc };
+            format!("{} _b = {}; ", bt, vs[1])
+        } else {
+            String::new()
+        };
+        format!(
+            "({{ {tc} _a = {}; {b}{rt} _r = {{0, 0}}; {body} _r; }})",
+            vs[0]
+        )
+    }
+
+    /// `math.primeFactors(v)` for the integer type `p` (STDLIB §8.1): a capped array of
+    /// 128 with a status, INVALID below 1.
+    fn prime_factors(&mut self, p: Prim, v: &str, ret: &Ty, span: Span) -> String {
+        let tc = prim_c(p);
+        let rt = self.result_ty(ret, span);
+        format!(
+            "({{ {tc} _a = {v}; {rt} _r; memset(&_r, 0, sizeof _r); if (_a < 1) _r.s = 22; else {{ zr_u128 _f[128]; int _k = zr_prime_factors((zr_u128)_a, _f); _r.v.n = _k; for (int _i = 0; _i < _k; _i++) _r.v.e[_i] = ({tc})_f[_i]; }} _r; }})"
+        )
+    }
+
     /// An array's access helpers, with the 1-aligned name of its element type.
     fn arr(&self, a: impl Into<String>, lay: Layout, ec: String, cap: u64) -> Arr {
         let ua = self.ua(&ec);
@@ -6008,12 +6073,26 @@ impl<'p, 'a> Gen<'p, 'a> {
                 let vs: Vec<String> = (0..args.len()).map(|k| arg(self, k)).collect();
                 let f32 = ret == Ty::Prim(Prim::F32);
                 let cname = if f32 { format!("{}f", fname) } else { fname };
-                let cname = match cname.as_str() {
-                    "gcd" | "lcm" | "ipow" | "isqrt" | "gcdf" | "lcmf" => {
-                        return ok(self.unsupported(span, "this `math` function"), ret);
-                    }
-                    _ => cname,
-                };
+                if matches!(name, "gcd" | "lcm" | "ipow" | "isqrt" | "primeFactors") {
+                    let p = match settle(&ret) {
+                        Ty::Prim(p) => p,
+                        Ty::Array(e, _) if matches!(*e, Ty::Prim(_)) => match *e {
+                            Ty::Prim(p) => p,
+                            _ => unreachable!(),
+                        },
+                        _ => return ok(self.unsupported(span, "this `math` function"), ret),
+                    };
+                    let code = if name == "primeFactors" {
+                        self.prime_factors(p, &vs[0], &ret, span)
+                    } else {
+                        self.int_math(name, p, &vs, span)
+                    };
+                    return CallOut {
+                        code,
+                        ret,
+                        fails: true,
+                    };
+                }
                 return ok(format!("{}({})", cname, vs.join(", ")), ret);
             }
         }

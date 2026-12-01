@@ -8129,3 +8129,117 @@ fn containers_stop_before_outgrowing_their_reservation() {
         assert_eq!(r.code, if err.is_empty() { 0 } else { 1 }, "{name}");
     }
 }
+
+/// math.gcd, lcm, ipow and isqrt are exact for every integer type, and fail with RANGE
+/// when the result doesn't fit and INVALID for a negative exponent or square root
+/// (STDLIB §8.1); the values are Python's.
+#[test]
+fn integer_math_is_exact_and_fails_when_the_result_doesnt_fit() {
+    let r = run(
+        r##"void main() {
+    i8 a @e1 = math.ipow((i8) -2, 7);
+    i8 b @e2 = math.ipow((i8) 2, 7);
+    u8 c @e3 = math.ipow((u8) 3, 5);
+    u8 d @e4 = math.ipow((u8) 2, 8);
+    println("${a} ${status.name(e1)} ${b} ${status.name(e2)} ${c} ${status.name(e3)} ${d} ${status.name(e4)}");
+    i64 g1 @e5 = math.gcd(i64.MIN, 0);
+    i64 g2 = math.gcd(i64.MIN, 6);
+    i64 g3 = math.gcd(0, 0);
+    i64 l1 @e6 = math.lcm(i64.MAX, 2);
+    i64 l2 = math.lcm(-4, 6);
+    println("${g1} ${status.name(e5)} ${g2} ${g3} ${l1} ${status.name(e6)} ${l2}");
+    i64 p1 = math.ipow(-1, 1000001);
+    i64 p2 = math.ipow(0, 0);
+    i64 p3 @e7 = math.ipow(7, -1);
+    i64 p4 @e8 = math.ipow(-2, 64);
+    println("${p1} ${p2} ${p3} ${status.name(e7)} ${p4} ${status.name(e8)}");
+    u128 u = math.ipow((u128) 2, 127);
+    u128 v @e9 = math.ipow((u128) 2, 128);
+    i128 w = math.ipow((i128) -2, 127);
+    u128 r = math.isqrt(u128.MAX);
+    i128 s = math.isqrt(i128.MAX);
+    println("${u} ${v} ${status.name(e9)} ${w} ${r} ${s}");
+    u64 q = math.isqrt(u64.MAX);
+    i64 q2 = math.isqrt(4611686014132420609);
+    i64 q3 = math.isqrt(4611686014132420608);
+    println("${q} ${q2} ${q3}");
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "-128 OK 0 RANGE 243 OK 0 RANGE\n\
+         0 RANGE 2 0 0 RANGE 12\n\
+         -1 1 0 INVALID 0 RANGE\n\
+         170141183460469231731687303715884105728 0 RANGE -170141183460469231731687303715884105728 18446744073709551615 13043817825332782212\n\
+         4294967295 2147483647 2147483646\n"
+    );
+}
+
+/// math.primeFactors: ascending, repeated, for every integer type, in an array with as
+/// many slots as the type has bits. Numbers that fool a base-2 or a fixed-base
+/// Miller-Rabin test, below and above 2^64, a large prime's square, 2^127 - 1 and 2^127
+/// are factored right; below 1 is INVALID (STDLIB §8.1).
+#[test]
+fn prime_factors_of_every_integer_type() {
+    let r = run(
+        r##"void show(u128[..~128] f) {
+    for (i64 k = 0; k < f.len; k++) {
+        print("${f[k]} ");
+    }
+    println("");
+}
+
+void main() {
+    println("${math.primeFactors(360)} ${math.primeFactors(1)} ${math.primeFactors(561)}");
+    println("${math.primeFactors(3825123056546413051)}");
+    println("${math.primeFactors(4294967291u64 * 4294967279u64)}");
+    u128 m61 = math.ipow((u128) 2, 61) - 1;
+    show(math.primeFactors(m61 * m61));
+    show(math.primeFactors(math.ipow((u128) 2, 127) - 1));
+    u128 spsp = (u128) 318665857834031151u64 * 1000000 + 167461;
+    show(math.primeFactors(spsp));
+    println("${math.primeFactors(math.ipow((u128) 2, 127)).len}");
+    u8[..~8] small = math.primeFactors((u8) 255);
+    println("${small[0]} ${small[1]} ${small[2]}");
+    i64[..~64] neg @bad = math.primeFactors(-12);
+    u32[..~32] zero @bad2 = math.primeFactors((u32) 0);
+    println("${neg.len} ${status.name(bad)} ${zero.len} ${status.name(bad2)}");
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "[2, 2, 2, 3, 3, 5] [] [3, 11, 17]\n\
+         [149491, 747451, 34233211]\n\
+         [4294967279, 4294967291]\n\
+         2305843009213693951 2305843009213693951 \n\
+         170141183460469231731687303715884105727 \n\
+         399165290221 798330580441 \n\
+         127\n\
+         3 5 17\n\
+         0 INVALID 0 INVALID\n"
+    );
+}
+
+/// math.primeFactors's array has a slot for each bit of the argument's type, and in a
+/// generic body over `int` room for the widest, 128 (STDLIB §8.1).
+#[test]
+fn prime_factors_are_sized_by_the_types_width() {
+    let text = "<T implements int> i64 count(T n) {\n    var fs = math.primeFactors(n);\n    return fs.len;\n}\nvoid main() {\n    var a = math.primeFactors(360);\n    var b = math.primeFactors((u8) 128);\n    var c = math.primeFactors((u32) 7);\n    var d = math.primeFactors((u128) 9);\n    println(\"${a.len} ${b.len} ${c.len} ${d.len} ${count((u16) 6)}\");\n}\n";
+    let file = SourceFile::new("prog.zn", text);
+    let (_, c) = zink::compile_c(std::slice::from_ref(&file));
+    let c = c.expect("compiles to C");
+    for want in [
+        "zcap_int64_t_64 ",
+        "zcap_uint8_t_8 ",
+        "zcap_uint32_t_32 ",
+        "zcap_zr_u128_128 ",
+        "zcap_uint16_t_128 ",
+    ] {
+        assert!(c.contains(want), "no {want}");
+    }
+    assert_eq!(run(text, &[]).stdout, "6 7 1 2 2\n");
+}

@@ -471,7 +471,6 @@ void main() {
 | text | `findAny`, `equalsIgnoreCase`, `replaceAll`, `replaceFirst`, `pad`, `padEnd`, `codePointCount`, `parts.join(sep)` | a loop; compare `toLower()` copies; append to a buffer; count with `codePoints()` |
 | code points | `appendUtf8`, `utf8()` on a `u32` array, and reading `utf8()`'s status (a value that isn't a code point gives U+FFFD and no status) | `utf8()` on each code point, after testing its range |
 | numbers | `sci(d)`, `isAlnum()`, `isHexDigit()`, `isPrint()` on bytes | `fixed(d)`; tests on the byte's range |
-| `math` | `math.gcd`, `math.lcm`, `math.ipow`, `math.isqrt` | a few lines of your own |
 | printing | arrays of arrays, of enums and of classes | print the elements in a loop |
 | caps | a cap given by a static, `u8[..~CAP]` | write the number |
 

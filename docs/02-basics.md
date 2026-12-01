@@ -788,9 +788,46 @@ void main() {
 - **`math.roundToI64(x)`** rounds, and fails with `RANGE` for NaN, infinities and values an
   `i64` can't hold.
 - **`math.PI`, `math.TAU` and `math.E`** are `f64`s.
-- Not yet: the integer functions `math.gcd`, `math.lcm`, `math.ipow` and `math.isqrt` pass
-  `zink check`, and the C backend reports them as not supported yet
-  ([What isn't there yet](15-not-yet.md)).
+
+The integer functions are exact, for every integer type:
+
+```java
+void main() {
+    println("${math.gcd(12, 18)} ${math.gcd(-12, 18)} ${math.lcm(4, 6)} ${math.lcm(0, 5)}");
+    println("${math.ipow(10, 3)} ${math.ipow(-2, 63)} ${math.ipow(3, 0)} ${math.isqrt(99)}");
+    i64 big @tooBig = math.ipow(2, 63);
+    u8 b @over = math.ipow((u8) 2, 8);
+    i64 root @neg = math.isqrt(-4);
+    println("${status.name(tooBig)} ${status.name(over)} ${status.name(neg)}");
+    u128 huge = math.ipow((u128) 10, 38);
+    println("${math.isqrt(huge)}");
+}
+```
+
+```output
+6 6 12 0
+1000 -9223372036854775808 1 9
+RANGE RANGE INVALID
+10000000000000000000
+```
+
+- **`gcd` and `lcm` are never negative.** `gcd(0, 0)` and `lcm(0, x)` are 0.
+- **`math.ipow(base, exp)`** takes the exponent as an `i64`. A negative one fails with
+  `INVALID`.
+- **`math.isqrt(x)`** is the largest `r` with `r * r <= x`. A negative `x` fails with
+  `INVALID`.
+- **A result the type can't hold fails with `RANGE`**, as `+#` does, rather than wrapping.
+  `math.ipow(2, 63)` is one: an `i64` holds at most 2^63 - 1. Read the status with `@`, or
+  the program stops at that line.
+- **`math.primeFactors(n)`** gives `n`'s prime factors in ascending order, repeated, in a
+  capped array with a slot for each bit of `n`'s type, an `i64[..~64]` for an `i64`:
+  `math.primeFactors(360)` is `[2, 2, 2, 3, 3, 5]`, and `1` gives none. An `n` below 1 fails
+  with `INVALID`. It works for every integer type, quickly up to 64 bits; for
+  `i128` and `u128` a number made of two large primes can take seconds or minutes
+  ([STDLIB §8.1](../STDLIB.md#81-math)).
+- **There is no power operator.** `**` would need `#` and `|` forms like the other
+  operators, and a power that wraps is rarely what anyone wants. Floats use
+  `math.pow(x, y)`, and integers `math.ipow(b, n)`.
 
 ## `bool` and conditions
 

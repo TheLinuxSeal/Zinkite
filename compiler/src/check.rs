@@ -5439,7 +5439,12 @@ impl<'p, 'a> Checker<'p, 'a> {
                     self.err(name.span, format!("`{}` has no function `{}`", ns, n));
                     return Ty::Unknown;
                 }
-                self.resolve_call(&format!("{}.{}", ns, n), sigs, None, args, span, consumed)
+                let t =
+                    self.resolve_call(&format!("{}.{}", ns, n), sigs, None, args, span, consumed);
+                if *ns == "math" && n == "primeFactors" {
+                    return builtins::sized_by_width(t);
+                }
+                t
             }
             Ty::Class(id, cargs) => {
                 let c = &prog.classes[*id];

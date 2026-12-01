@@ -193,11 +193,59 @@ pub fn math_fn(name: &str) -> Vec<Sig> {
         "pow" | "hypot" | "atan2" => {
             vec![Sig::new(name, vec![f(), f()], f()).generic(vec![tp("#F", Float)])]
         }
-        "gcd" | "lcm" => vec![Sig::new(name, vec![t(), t()], t()).generic(vec![tp("#T", Int)])],
-        "ipow" => vec![Sig::new(name, vec![t(), i64t()], t()).generic(vec![tp("#T", Int)])],
-        "isqrt" => vec![Sig::new(name, vec![t()], t()).generic(vec![tp("#T", Int)])],
+        // RANGE when the result doesn't fit T; INVALID for a negative exponent or square root.
+        "gcd" | "lcm" => vec![
+            Sig::new(name, vec![t(), t()], t())
+                .generic(vec![tp("#T", Int)])
+                .fails(),
+        ],
+        "ipow" => vec![
+            Sig::new(name, vec![t(), i64t()], t())
+                .generic(vec![tp("#T", Int)])
+                .fails(),
+        ],
+        "isqrt" => vec![
+            Sig::new(name, vec![t()], t())
+                .generic(vec![tp("#T", Int)])
+                .fails(),
+        ],
+        // Ascending, repeated; INVALID below 1. Room for 128, the most a u128 has, until the
+        // call is resolved and `sized_by_width` fits it to T.
+        "primeFactors" => vec![
+            Sig::new(
+                name,
+                vec![t()],
+                Ty::Array(
+                    Box::new(t()),
+                    ArrayKind {
+                        start: '.',
+                        cursor: '.',
+                        end: '~',
+                        cap: CapKind::Capped,
+                        size: 128,
+                    },
+                ),
+            )
+            .generic(vec![tp("#T", Int)])
+            .fails(),
+        ],
         "roundToI64" => vec![Sig::new(name, vec![Ty::Prim(Prim::F64)], i64t()).fails()],
         _ => Vec::new(),
+    }
+}
+
+/// `math.primeFactors`'s result for the T it was called with: room for as many factors as
+/// T has bits, more than any of its values has (2^63 has 63), as `hex()` sizes its text by
+/// its receiver. A type parameter keeps room for 128, the widest.
+pub fn sized_by_width(t: Ty) -> Ty {
+    match t {
+        Ty::Array(e, mut k) => {
+            if let Ty::Prim(p) = *e {
+                k.size = crate::types::bits(p) as u64;
+            }
+            Ty::Array(e, k)
+        }
+        t => t,
     }
 }
 
