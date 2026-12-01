@@ -1240,6 +1240,15 @@ void main(string[.] args) {
 - **Why wrapping is the default.** A check on every operation cost Zinkite more than anything else measured against Goose, C++ and Rust (`bench/compare`): `levenshtein`'s three checked additions per cell, `spectralnorm`'s index formula and `fib`'s recursion ran 1.5 to 2.5 times as long as the unchecked code, and no compiler can prove such checks away, since whether data overflows depends on the data. Java, Go and C# wrap the same way, and Goose and Rust do in their release builds. Zinkite wraps in every build, so a program means one thing however it is built. Wrapping can't break memory safety, since indexes are still checked, and a cast that doesn't fit still fails (§9.1), as values crossing types is where silent truncation does the most harm. Code that wants a wrong-sized value caught writes `+#`; the library does where it promises a failure, as in `sum()`, `abs`, `Duration` and `Timestamp`.
 - **Bitwise operators and shifts never fail.** `>>` is an arithmetic shift on signed types and a logical shift on unsigned ones, so Java's `>>>` isn't needed and is gone.
 - **`+%`, `-%` and `*%` are gone**: they were the wrapping operators while `+` checked, and now `+` wraps. Each is a compile error that names its replacement.
+- **The marks mean the same everywhere** (2026-11-30): `#` fails, `%` wraps, and `|` saturates or clamps. Only the plain form differs, checking for casts and indexes, where a value cut short or the wrong element does the most harm, and wrapping for arithmetic, for speed:
+
+  | | Fails with `RANGE` | Wraps | Saturates or clamps |
+  |---|---|---|---|
+  | Arithmetic | `a +# b` | `a + b` | `a +\| b` |
+  | Casts (§9.1) | `(u8) x` | `(u8%) x` | `(u8\|) x` |
+  | Indexes (§4.10) | `a[i]` | `a[%i]` | `a[\|i]` |
+
+  Bringing `+%` back as another spelling of `+`, to fill the table's one gap, was considered and not done: it would be two spellings of one operation, which the compiler couldn't tell apart, and so a choice of style that code would differ on.
 - **`a.divOr(b, 0)`** gives 0 instead of dividing by zero.
 - **Saturating is written explicitly**: `+|`, `-|`, `*|`, and compound forms such as `+|=`. The cursor operators use `^` (§4.8), so the two don't clash.
 - **Mixing integer types** (Decided). An arithmetic or bitwise operator on two different integer types works when one type holds every value of the other (§9.1), and the result has that type. Otherwise it's a compile error that suggests a cast. A third, wider type is never chosen.

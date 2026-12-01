@@ -442,6 +442,22 @@ that doesn't fit still fails, which is where silent truncation does the most har
 that wants an overflow caught writes `+#`, as the library does where it promises a failure,
 in `sum()` and `abs` ([DESIGN §9.2](../DESIGN.md#92-integer-arithmetic)).
 
+### The marks `#`, `%` and `|`
+
+The same three marks say what happens to a value that doesn't fit, wherever they appear:
+`#` fails, `%` wraps, and `|` saturates or clamps to the nearest value there is.
+
+| | Fails with `RANGE` | Wraps | Saturates or clamps |
+|---|---|---|---|
+| Arithmetic | `a +# b` | `a + b` | `a +\| b` |
+| Casts ([below](#casts)) | `(u8) x` | `(u8%) x` | `(u8\|) x` |
+| Indexes ([Arrays](04-arrays.md)) | `a[i]` | `a[%i]` | `a[\|i]` |
+
+What the plain form does differs. A plain cast and a plain index fail, since a value cut
+short or the wrong element does the most harm there. Plain arithmetic wraps, for the speed
+above. So arithmetic marks checking, with `#`, and casts and indexes mark wrapping, with
+`%`. Wrapping arithmetic has one spelling, `+`, rather than a `+%` that would mean the same.
+
 ### Division and remainder
 
 ```java
