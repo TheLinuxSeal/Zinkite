@@ -132,11 +132,13 @@ impl<'p, 'a> Gen<'p, 'a> {
                 String::new(),
                 String::new(),
             ),
+            // A frozen array may be inside a variable-size record, so its elements are
+            // reached through their type aligned to 1 (`Gen::ua`).
             _ => (
                 format!(
-                    "int64_t _n = {a}->n; {ec} *_d = ({ec}*){a}->p;",
+                    "int64_t _n = {a}->n; {ua} *_d = ({ua}*){a}->p;",
                     a = a,
-                    ec = ec
+                    ua = arr.ua
                 ),
                 ec,
                 String::new(),

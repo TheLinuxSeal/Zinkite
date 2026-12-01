@@ -238,15 +238,26 @@ println(/* the escaped view */);
   for (i64 i = 0; i < 20; i++) { @_ = c -<; } c.clear();
   for (i64 i = 0; i < 40; i++) { c +> 1000 + i; } @_ = c -<; println("${c}");  // ...1032, 1017, ..., 52, ...
   ```
-- [ ] **128-bit indexes are cut to 64 bits before the check** (wrong element, not out of
+- [x] **128-bit indexes are cut to 64 bits before the check** (wrong element, not out of
   bounds): `a[(u128)1 << 64]` gives `a[0]`; the same for slice bounds, `getOr`, `seek`
-  (`index_slot`, codegen.rs ~4211; `slice_bound`, ~4240).
-- [ ] Suspected: misaligned pointers (UB) for compound assignment on a `packed` field
+  (`index_slot`, codegen.rs ~4211; `slice_bound`, ~4240). Fixed 2026-11-30: a u64, u128
+  or i128 index saturates for checks and clamps, and `a[%i]` takes its modulo at its own
+  width, which a u64 past i64's range also got wrong; `a[^k]` no longer overflows for any
+  k. `getOr` and `seek` take only an i64, so weren't affected.
+- [x] Suspected: misaligned pointers (UB) for compound assignment on a `packed` field
   (`int64_t *_p = &(field)`) and frozen arrays inside variable-size records
   (`((int64_t*)p)[i]`); UBSan reports them, output is right with clang and gcc today.
-- [ ] Not memory bugs, but C that doesn't compile: `it.sku.len` on a `u8[.*]` field of a
+  Fixed: updates, array and slice elements, sorts and references to numbers go through
+  types aligned to 1 (`zuN`), the same machine code on every benchmark; UBSan finds
+  nothing. Left: a reference to a struct element of an array inside a record is still a
+  plain pointer (GCC drops the alignment of a typedef of a struct made before its
+  definition, which fields need), DESIGN §11.
+- [x] Not memory bugs, but C that doesn't compile: `it.sku.len` on a `u8[.*]` field of a
   loop variable, `x.nums.fill(7)` on a variable-size record, `for (u8 c : r.name)`
   through a reference. `m = []` through a `hashmap&` parameter compiles to `(void)0`.
+  Fixed: a record's variable-size field is a value, not a place, so methods and loops on
+  it copy its header (sort, contains, for-each too); `[]` assigned to an existing map,
+  set or pool empties it, which a local's didn't either. `it.sku.len` already worked.
 
 ## Runtime
 
@@ -268,9 +279,13 @@ println(/* the escaped view */);
   moves 8 bytes per operation: 783 MB after 100M operations, and past the end of the 8 GB
   stack, into the next mapping, after about 537M.
 - [x] `zr_proc_which` wrote n+3 bytes into n+2 for an empty PATH entry (fixed with 26).
-- [ ] Suspected: a hashmap's entries reaching 4 GB overwrite its index (one 8 GB
+- [x] Suspected: a hashmap's entries reaching 4 GB overwrite its index (one 8 GB
   reservation split in half); cursor slot numbers are `uint32_t` with `UINT32_MAX` as
-  "none", so 2^32 inserts wrap.
+  "none", so 2^32 inserts wrap. Confirmed with 1 MiB stacks (the old map segfaulted).
+  Fixed: a map grows only as far as its index, a cursor array's index halves are checked
+  and recentred, and data slots stay below UINT32_MAX and their region; past those the
+  program stops with a message, as growing past a reservation does. `ZR_STACK_BYTES` can
+  be set smaller to test them.
 
 ## Security, not memory corruption
 

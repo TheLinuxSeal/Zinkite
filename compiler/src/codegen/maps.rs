@@ -125,7 +125,7 @@ static ZR_UNUSED int64_t zmf{n}(zr_map *m, {K} key, uint64_t h, int64_t *at) {{
     }}
 }}
 static ZR_UNUSED int64_t zma{n}(zr_map *m, {K} key, uint64_t h) {{
-    if (m->n >= m->cap) zmr{n}(m, m->cap ? m->cap * 2 : 8);
+    if (m->n >= m->cap) zmr{n}(m, zr_map_next_cap(m, sizeof({E})));
     {E} *e = ({E} *)m->e;
     int64_t i = m->n++;
     memset(&e[i], 0, sizeof e[i]);

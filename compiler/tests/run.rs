@@ -7663,3 +7663,469 @@ fn a_constructor_sets_a_link_field_to_null() {
         assert_eq!(r.stdout, "6\n", "{}: {}", link, r.stderr);
     }
 }
+
+// ---------------------------------------------------------------- generated code (TODO.md)
+
+/// Compiles a program to C, then with `cc` and `flags`: None when `cc` can't, as one
+/// without UBSan's library.
+fn build_with(text: &str, name: &str, flags: &[&str]) -> Option<std::path::PathBuf> {
+    let file = SourceFile::new("prog.zn", text);
+    let (_, c) = zink::compile_c(std::slice::from_ref(&file));
+    let c = c.expect("compiles to C");
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let src = dir.join(format!("{name}.c"));
+    let exe = dir.join(name);
+    std::fs::write(&src, c).unwrap();
+    let ok = Command::new("cc")
+        .args(["-std=gnu11", "-w", "-fwrapv", "-fno-strict-aliasing", "-O1"])
+        .args(flags)
+        .arg(&src)
+        .arg("-o")
+        .arg(&exe)
+        .args(["-lm", "-lpthread"])
+        .status()
+        .is_ok_and(|s| s.success());
+    ok.then_some(exe)
+}
+
+/// An index wider than i64, or a u64 past its range, is checked at its own width: out of
+/// range, wrapped by its true modulo, clamped to the end it's past (TODO.md).
+#[test]
+fn wide_indexes_are_checked_at_their_own_width() {
+    let r = run(
+        r##"void main() {
+    i64[..>] a = [10, 20, 30];
+    u128 big = (u128) 1 << 64;
+    i128 neg = -((i128) 1 << 64);
+    u64 high = (u64) 1 << 63;
+    i64 v1 @e1 = a[big];
+    i64 v2 @e2 = a[neg];
+    i64 v3 @e3 = a[high];
+    println("checked: ${status.name(e1)} ${status.name(e2)} ${status.name(e3)} ${v1} ${v2} ${v3}");
+    println("wrap: ${a[%big]} ${a[%(big + 1)]} ${a[%neg]} ${a[%high]}");
+    println("clamp: ${a[|big]} ${a[|neg]} ${a[|high]}");
+    i64 v4 @e4 = a[^big];
+    println("from end: ${status.name(e4)} ${v4}");
+    i64[:] s @e5 = a[0:big];
+    println("slice: ${status.name(e5)} ${s.len}");
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "checked: RANGE RANGE RANGE 0 0 0\nwrap: 20 30 30 30\nclamp: 30 10 30\nfrom end: RANGE 0\nslice: RANGE 0\n"
+    );
+    let r = run(
+        r##"void main() {
+    i64[..>] a = [10, 20, 30];
+    i64 k = i64.MIN;
+    i64 v @e = a[^k];
+    i64 w @e2 = a[^1];
+    u32 small = 2;
+    i8 neg = -1;
+    println("${status.name(e)} ${w} ${a[small]} ${a[%neg]} ${a[^small]}");
+    i64[:] s @e3 = a[1:^((u128) 1 << 64)];
+    i64[:] t = a[1:^1];
+    println("${status.name(e3)} ${t}");
+}
+"##,
+        &[],
+    );
+    assert_eq!(r.stdout, "RANGE 30 30 30 20\nRANGE [20]\n");
+}
+
+/// Fields of a `packed` class and the arrays inside a variable-size record sit at any
+/// address, so updates, element reads, sorts, slices and references to their numbers go
+/// through types aligned to 1: UBSan finds no misaligned access (DESIGN §11).
+#[test]
+fn packed_fields_and_record_arrays_have_no_misaligned_access() {
+    for (name, text, want) in [
+        (
+            "ub_packed",
+            r##"packed P {
+    u8 tag;
+    i64 n;
+    i32 m;
+}
+
+class Rec {
+    u8[.*] name;
+    i64[.] nums;
+}
+
+void main() {
+    P[..>] ps = [];
+    ps +> new P(1, 10, 20);
+    ps +> new P(2, 30, 40);
+    for (P& p : ps) {
+        p.n += 5;
+        p.m *= 3;
+        p.n++;
+    }
+    println("${ps[0].n} ${ps[0].m} ${ps[1].n}");
+    Rec[..>] rs = [];
+    rs +> new Rec("a", [1, 2, 3]);
+    rs +> new Rec("bcd", [4, 5]);
+    i64 sum = 0;
+    for (Rec& r : rs) {
+        for (i64 i = 0; i < r.nums.len; i++) {
+            sum += r.nums[i];
+            r.nums[i] += 1;
+        }
+    }
+    i64 last = 0;
+    for (Rec& r : rs) {
+        last = r.nums[r.nums.len - 1];
+    }
+    println("${sum} ${last}");
+}
+"##,
+            "16 60 36\n15 6\n",
+        ),
+        (
+            "ub_record",
+            r##"packed Inner {
+    u8 a;
+    i32 b;
+}
+
+packed Outer {
+    u8 t;
+    Inner in;
+    f64 x;
+}
+
+class Rec {
+    u8[.*] name;
+    i64[.] nums;
+    f64[.] fs;
+}
+
+void main() {
+    Outer[..>] os = [];
+    os +> new Outer(1, new Inner(2, 3), 1.5);
+    os +> new Outer(4, new Inner(5, 6), 2.5);
+    for (Outer& o : os) {
+        o.in.b += 10;
+        o.x *= 2.0;
+        o.in.b--;
+    }
+    println("${os[0].in.b} ${os[1].x}");
+    Rec[..>] rs = [];
+    rs +> new Rec("a", [3, 1, 2], [0.5]);
+    rs +> new Rec("bcd", [9, 8], [1.5, 2.5]);
+    i64 total = 0;
+    f64 ft = 0.0;
+    for (Rec& r : rs) {
+        for (i64 x : r.nums) {
+            total += x;
+        }
+        i64[:] s = r.nums[0:1];
+        total += s[0];
+        for (f64 f : r.fs) {
+            ft += f;
+        }
+        r.nums.sort();
+        bool has = r.nums.contains(8);
+        if (has) {
+            total += 100;
+        }
+    }
+    i64 first = 0;
+    for (Rec& r : rs) {
+        first = first * 10 + r.nums[0];
+    }
+    println("${total} ${ft} ${first}");
+}
+"##,
+            "12 5.0\n135 4.5 18\n",
+        ),
+        (
+            "ub_slices",
+            r##"class Rec {
+    u8[.*] name;
+    i64[.] nums;
+}
+
+void bump(i64[:]& s) {
+    for (i64 i = 0; i < s.len; i++) {
+        s[i] += 10;
+    }
+}
+
+i64 total(i64[:] s) {
+    i64 t = 0;
+    for (i64 x : s) {
+        t += x;
+    }
+    return t;
+}
+
+void main() {
+    Rec[..>] rs = [];
+    rs +> new Rec("abc", [1, 2, 3]);
+    rs +> new Rec("de", [4, 5]);
+    i64 t = 0;
+    for (Rec& r : rs) {
+        bump(r.nums);
+        t += total(r.nums);
+        bool same = r.nums[0:1] == r.nums[0:1];
+        if (same) {
+            t += 1000;
+        }
+        for (i64& x : r.nums) {
+            x += 1;
+        }
+        for (i64& x : r.nums) {
+            t += x;
+        }
+    }
+    println("${t}");
+}
+"##,
+            "2135\n",
+        ),
+    ] {
+        let Some(exe) = build_with(
+            text,
+            name,
+            &["-fsanitize=undefined", "-fno-sanitize-recover=all"],
+        ) else {
+            eprintln!("{name}: cc can't build with UBSan here; skipped");
+            continue;
+        };
+        let r = exec(&exe, &[]);
+        assert_eq!(
+            (r.stdout.as_str(), r.stderr.as_str(), r.code),
+            (want, "", 0),
+            "{name}"
+        );
+    }
+}
+
+/// Methods and loops on an array field of a variable-size record, found from the
+/// record's bytes rather than a place, compile; and `[]` assigned to a map, set or pool
+/// that exists empties it, as it didn't through a reference (TODO.md).
+#[test]
+fn record_arrays_and_emptied_maps_compile_and_work() {
+    for (text, want) in [
+        (
+            r##"class Item {
+    u8[.*] sku;
+    i32 qty;
+}
+
+void main() {
+    Item[..>] items = [];
+    items +> new Item("abc", 1);
+    for (Item& it : items) {
+        println("${it.sku.len}");
+    }
+}
+"##,
+            "3\n",
+        ),
+        (
+            r##"class X {
+    u8[.*] name;
+    i64[.] nums;
+}
+
+void main() {
+    X[..>] xs = [];
+    xs +> new X("a", [1, 2, 3]);
+    for (X& x : xs) {
+        x.nums.fill(7);
+        println("${x.nums}");
+    }
+}
+"##,
+            "[7, 7, 7]\n",
+        ),
+        (
+            r##"class R {
+    u8[.*] name;
+}
+
+void show(R& r) {
+    for (u8 c : r.name) {
+        print("${c} ");
+    }
+    println("");
+}
+
+void main() {
+    R[..>] rs = [];
+    rs +> new R("hi");
+    for (R& r : rs) {
+        show(r);
+    }
+}
+"##,
+            "104 105 \n",
+        ),
+        (
+            r##"void reset(hashmap<i64, i64>& m) {
+    m = [];
+}
+
+void main() {
+    hashmap<i64, i64> m = [];
+    m.put(1, 2);
+    reset(m);
+    println("${m.len}");
+}
+"##,
+            "0\n",
+        ),
+        (
+            r##"void main() {
+    hashmap<i64, i64> m = [];
+    m.put(1, 2);
+    m = [];
+    hashset<i64> s = [];
+    s.add(3);
+    s = [];
+    println("${m.len} ${s.len}");
+}
+"##,
+            "0 0\n",
+        ),
+        (
+            r##"class Cache {
+    hashmap<i64, i64> m = [];
+    new() {
+        m.put(1, 1);
+    }
+    mut void reset() {
+        m = [];
+    }
+}
+
+hashmap<i64, i64> global = [];
+
+void main() {
+    global.put(5, 5);
+    Cache c = new Cache();
+    c.reset();
+    c.m.put(2, 2);
+    global = [];
+    pool<i64> p = [];
+    Handle<i64> h = p.add(7);
+    p = [];
+    println("${c.m.len} ${global.len} ${p.len}");
+}
+"##,
+            "1 0 0\n",
+        ),
+    ] {
+        let r = run(text, &[]);
+        assert_eq!(r.stdout, want, "{}", r.stderr);
+    }
+}
+
+/// A hashmap whose entries would reach its index, and a cursor array whose index half or
+/// data would outgrow its reservation, stop the program with a message rather than
+/// write over what's there; a cursor array whose half has only drifted is recentred.
+/// Built with 1 MiB data stacks to reach the limits.
+#[test]
+fn containers_stop_before_outgrowing_their_reservation() {
+    let small = "-DZR_STACK_BYTES=((size_t)1 << 20)";
+    for (name, text, out, err) in [
+        (
+            "small_map",
+            r##"void main() {
+    hashmap<i64, i64> m = [];
+    for (i64 i = 0; i < 1000000; i++) {
+        m.put(i, i * 2);
+        if (i % 4096 == 0) {
+            i64 v = m.getOr(i / 2, -1);
+            if (v != (i / 2) * 2) {
+                println("corrupt at ${i}");
+            }
+        }
+    }
+    println("not reached ${m.len}");
+}
+"##,
+            "",
+            "zink runtime:0: a hashmap or hashset outgrew its reservation\n",
+        ),
+        (
+            "small_cur",
+            r##"void main() {
+    u8[~] c = [];
+    for (i64 i = 0; i < 1000000; i++) {
+        c +> (u8) (i & 255);
+    }
+    println("not reached ${c.len}");
+}
+"##,
+            "",
+            "zink runtime:0: a cursor array outgrew its reservation\n",
+        ),
+        (
+            "small_mix",
+            r##"void main() {
+    i64[~] c = [];
+    i64[..>] model = [];
+    // Pushing at the front walks the first half of the index down to its start, so it
+    // must be recentred; then inserts at the cursor, and seeks across.
+    for (i64 i = 0; i < 100000; i++) {
+        c +< i;
+    }
+    for (i64 i = 0; i < 100000; i++) {
+        model +> 99999 - i;
+    }
+    i64 bad = 0;
+    for (i64 i = 0; i < c.len; i++) {
+        if (c[i] != model[i]) {
+            bad++;
+        }
+    }
+    c.seek(c.len / 2);
+    for (i64 i = 0; i < 1000; i++) {
+        c +^ -1;
+    }
+    c.seek(0);
+    c.seek(c.len);
+    println("len ${c.len}, mismatches ${bad}, first ${c[0]}, middle ${c[50000]}, last ${c[c.len - 1]}");
+}
+"##,
+            "len 101000, mismatches 0, first 99999, middle -1, last 0\n",
+            "",
+        ),
+        (
+            "small_seek",
+            r##"void main() {
+    i64[~] c = [];
+    for (i64 i = 0; i < 100000; i++) {
+        c +^ i;
+    }
+    c.seek(0);
+    i64 bad = 0;
+    for (i64 i = 0; i < c.len; i++) {
+        if (c[i] != i) {
+            bad++;
+        }
+    }
+    c.seek(c.len);
+    for (i64 i = 0; i < c.len; i++) {
+        if (c[i] != i) {
+            bad++;
+        }
+    }
+    println("len ${c.len}, mismatches ${bad}");
+}
+"##,
+            "len 100000, mismatches 0\n",
+            "",
+        ),
+    ] {
+        let exe = build_with(text, name, &[small]).expect("builds");
+        let r = exec(&exe, &[]);
+        assert_eq!((r.stdout.as_str(), r.stderr.as_str()), (out, err), "{name}");
+        assert_eq!(r.code, if err.is_empty() { 0 } else { 1 }, "{name}");
+    }
+}

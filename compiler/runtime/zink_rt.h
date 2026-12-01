@@ -322,8 +322,11 @@ static ZR_NORETURN ZR_UNUSED void zr_fail_text(const char *file, int line, zr_sl
 
 /* ------------------------------------------------------------ data stacks (DESIGN §3.1, §11) */
 
-/* Each stack is a reservation of address space; pages are committed as they are touched. */
+/* Each stack is a reservation of address space; pages are committed as they are touched.
+ * A test can build with a smaller one, to reach the limits of what fits. */
+#ifndef ZR_STACK_BYTES
 #define ZR_STACK_BYTES ((size_t)8 << 30)
+#endif
 
 static ZR_TLS void *zr_stacks[4096];
 
@@ -443,6 +446,12 @@ static ZR_UNUSED uint32_t zr_data_slot(zr_data *d, size_t esz) {
         return s;
     }
     if (esz < 4 && d->nside) return d->side[--d->nside];
+    /* A new slot: the data stays below the free-hole list, half the reservation up, when
+     * there is one, and slot numbers below UINT32_MAX, which means none. Past either, the
+     * program stops, as growing past any reservation does (DESIGN §11). */
+    size_t room = esz < 4 ? ZR_STACK_BYTES / 2 : ZR_STACK_BYTES;
+    if ((size_t)(d->used + 1) * esz > room || d->used >= (int64_t)UINT32_MAX - 1)
+        zr_fail("zink runtime", 0, "a cursor or chunked array outgrew its reservation");
     return (uint32_t)d->used++;
 }
 
@@ -500,10 +509,44 @@ static void zr_cur_settle(zr_cur *c) {
     }
 }
 
+/* Entries a half of the index holds: the half before the cursor is the first half of the
+ * index's reservation, centred on bmid, and the half after it the second, on amid. */
+#define ZR_CUR_HALF ((int64_t)(ZR_STACK_BYTES / 2 / 4))
+
+/* Room in a half, whose `n` entries start at `*p`, for `up` more after them and `down`
+ * more before: when they would leave the half, the entries are centred in it first, and
+ * a half that can't hold them all stops the program, as growing past any reservation
+ * does (DESIGN §11), rather than write past it. */
+static void zr_cur_room(uint32_t **p, int64_t n, uint32_t *mid, int64_t up, int64_t down) {
+    uint32_t *lo = mid - ZR_CUR_HALF / 2, *hi = lo + ZR_CUR_HALF;
+    if (*p - down >= lo && *p + n + up <= hi) return;
+    int64_t all = n + up + down;
+    if (all > ZR_CUR_HALF) zr_fail("zink runtime", 0, "a cursor array outgrew its reservation");
+    uint32_t *to = lo + (ZR_CUR_HALF - all) / 2 + down;
+    memmove(to, *p, (size_t)n * 4);
+    *p = to;
+}
+
 /* Where an insert puts its element: at the cursor, the start or the end. */
-static ZR_UNUSED uint32_t zr_cur_insert(zr_cur *c, size_t esz) { uint32_t s = zr_data_slot(&c->d, esz); c->bp[c->bn++] = s; return s; }
-static ZR_UNUSED uint32_t zr_cur_push_front(zr_cur *c, size_t esz) { uint32_t s = zr_data_slot(&c->d, esz); *--c->bp = s; c->bn++; return s; }
-static ZR_UNUSED uint32_t zr_cur_push(zr_cur *c, size_t esz) { uint32_t s = zr_data_slot(&c->d, esz); c->ap[c->an++] = s; return s; }
+static ZR_UNUSED uint32_t zr_cur_insert(zr_cur *c, size_t esz) {
+    zr_cur_room(&c->bp, c->bn, c->bmid, 1, 0);
+    uint32_t s = zr_data_slot(&c->d, esz);
+    c->bp[c->bn++] = s;
+    return s;
+}
+static ZR_UNUSED uint32_t zr_cur_push_front(zr_cur *c, size_t esz) {
+    zr_cur_room(&c->bp, c->bn, c->bmid, 0, 1);
+    uint32_t s = zr_data_slot(&c->d, esz);
+    *--c->bp = s;
+    c->bn++;
+    return s;
+}
+static ZR_UNUSED uint32_t zr_cur_push(zr_cur *c, size_t esz) {
+    zr_cur_room(&c->ap, c->an, c->amid, 1, 0);
+    uint32_t s = zr_data_slot(&c->d, esz);
+    c->ap[c->an++] = s;
+    return s;
+}
 
 /* The slot a removal takes out of the order, or UINT32_MAX when there is none. */
 static ZR_UNUSED uint32_t zr_cur_take_before(zr_cur *c) { if (!c->bn) return UINT32_MAX; uint32_t s = c->bp[--c->bn]; zr_cur_settle(c); return s; }
@@ -530,12 +573,14 @@ static ZR_UNUSED uint8_t zr_cur_seek(zr_cur *c, int64_t i) {
     if (i < 0 || i > c->bn + c->an) return 196;
     if (i < c->bn) {
         int64_t k = c->bn - i;
+        zr_cur_room(&c->ap, c->an, c->amid, 0, k);
         c->ap -= k;
         memcpy(c->ap, c->bp + i, (size_t)k * 4);
         c->an += k;
         c->bn = i;
     } else if (i > c->bn) {
         int64_t k = i - c->bn;
+        zr_cur_room(&c->bp, c->bn, c->bmid, k, 0);
         memcpy(c->bp + c->bn, c->ap, (size_t)k * 4);
         c->bn += k;
         c->ap += k;
@@ -1168,6 +1213,20 @@ static ZR_UNUSED int zr_cmp_su128(zr_i128 a, zr_u128 b) { return a < 0 ? -1 : (z
     int64_t _zxr = _zxi % _zxn; _zxr < 0 ? _zxr + _zxn : _zxr; })
 #define ZR_IX_CLAMP(i, n, fail) ({ int64_t _zxi = (i), _zxn = (n); if (_zxn == 0) { fail; } \
     _zxi < 0 ? 0 : _zxi >= _zxn ? _zxn - 1 : _zxi; })
+/* a[^k]: position n - k, without overflow for any k. */
+#define ZR_IX_END(k, n, fail) ({ int64_t _zxk = (k), _zxn = (n), _zxi; \
+    if (__builtin_sub_overflow(_zxn, _zxk, &_zxi)) _zxi = INT64_MAX; \
+    if (_zxi < 0 || _zxi >= _zxn) { fail; } _zxi; })
+/* An index wider than int64_t, or a u64 past its range, saturated: every check then finds
+ * it out of range, and a clamp the end it's past, rather than its low 64 bits being
+ * taken for it (a u128's 2^64 isn't 0). */
+#define ZR_IX_SAT_U(v) ({ zr_u128 _zv = (v); _zv > (zr_u128)INT64_MAX ? INT64_MAX : (int64_t)_zv; })
+#define ZR_IX_SAT_I(v) ({ zr_i128 _zv = (v); _zv > INT64_MAX ? INT64_MAX : _zv < INT64_MIN ? INT64_MIN : (int64_t)_zv; })
+/* a[%i] of such an index: the modulo at its own width. */
+#define ZR_IX_WRAP_U(v, n, fail) ({ zr_u128 _zv = (v); int64_t _zxn = (n); if (_zxn == 0) { fail; } \
+    (int64_t)(_zv % (zr_u128)_zxn); })
+#define ZR_IX_WRAP_I(v, n, fail) ({ zr_i128 _zv = (v); int64_t _zxn = (n); if (_zxn == 0) { fail; } \
+    zr_i128 _zxr = _zv % _zxn; (int64_t)(_zxr < 0 ? _zxr + _zxn : _zxr); })
 
 static ZR_NORETURN ZR_UNUSED void zr_ix_fail(const zr_site *s, int64_t i, int64_t n) {
     char msg[96];
@@ -3422,6 +3481,18 @@ static ZR_UNUSED void zr_map_size(zr_map *m, int64_t cap) {
     while (slots < cap + cap / 2 + 1) slots *= 2;
     m->mask = slots - 1;
     memset(m->ix, 0, (size_t)slots * (size_t)m->w);
+}
+
+/* The next capacity for a map whose entries, `esz` bytes each, have filled the current
+ * one: double, at most what fits below the index, half the reservation up. A map already
+ * that big stops the program, as growing past any reservation does (DESIGN §11), rather
+ * than write its entries over its index. */
+static ZR_UNUSED int64_t zr_map_next_cap(const zr_map *m, size_t esz) {
+    int64_t most = (int64_t)((ZR_STACK_BYTES / 2) / esz);
+    int64_t cap = m->cap ? m->cap * 2 : 8;
+    if (cap > most) cap = most;
+    if (cap <= m->n) zr_fail("zink runtime", 0, "a hashmap or hashset outgrew its reservation");
+    return cap;
 }
 
 static ZR_UNUSED void zr_map_clear(zr_map *m) {

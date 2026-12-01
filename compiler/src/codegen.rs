@@ -91,6 +91,9 @@ struct Gen<'p, 'a> {
     defs: Vec<(String, String, Vec<String>)>,
     def_names: HashMap<String, String>,
     protos: String,
+    /// Element types read through a pointer that may be misaligned, each given a name
+    /// for itself aligned to 1 (`ua`).
+    ua_types: std::cell::RefCell<Vec<String>>,
     bodies: String,
     statics_init: String,
     next_site: u32,
@@ -288,6 +291,12 @@ fn enum_c(n: usize) -> &'static str {
     }
 }
 
+/// The C types of numbers, as `prim_c` gives them.
+const SCALARS: [&str; 13] = [
+    "bool", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t",
+    "uint64_t", "zr_i128", "zr_u128", "float", "double",
+];
+
 fn prim_c(p: Prim) -> &'static str {
     match p {
         Prim::Bool => "bool",
@@ -382,6 +391,7 @@ impl<'p, 'a> Gen<'p, 'a> {
             defs: Vec::new(),
             def_names: HashMap::new(),
             protos: String::new(),
+            ua_types: Default::default(),
             bodies: String::new(),
             statics_init: String::new(),
             next_site: 2,
@@ -819,6 +829,11 @@ impl<'p, 'a> Gen<'p, 'a> {
                 Ty::Class(id, args) if self.prog.classes[*id].kind == ClassKind::Interface => {
                     self.iface_ref(*id, args, span)
                 }
+                // A reference to a number may point into an array inside a variable-size
+                // record, at any address, so it's to the number's type aligned to 1 (`ua`).
+                // A struct's can't be: GCC drops the alignment from a typedef of a struct
+                // made before the struct is defined, which fields and function types need.
+                Ty::Prim(p) if bits(*p) > 8 => format!("{}*", self.ua(prim_c(*p))),
                 _ => format!("{}*", self.cty(x, span)),
             },
             Ty::Nullable(x) => self.cty(x, span),
@@ -1048,7 +1063,9 @@ impl<'p, 'a> Gen<'p, 'a> {
                 }
                 if let Some(init) = f.init {
                     self.begin_fn(id, Ty::Void, false, false, true);
+                    self.fresh_dst = true;
                     let code = self.store_into(&name, &f.ty, init);
+                    self.fresh_dst = false;
                     let body = std::mem::take(&mut self.out);
                     self.statics_init.push_str(&body);
                     let _ = writeln!(self.statics_init, "    {};", code);
@@ -1626,7 +1643,12 @@ impl<'p, 'a> Gen<'p, 'a> {
                         let v = self.expr(init, ty);
                         self.link_array_store(id, fname, &place, &v, init.span)
                     }
-                    None => self.store_into(&place, ty, init),
+                    None => {
+                        self.fresh_dst = true;
+                        let code = self.store_into(&place, ty, init);
+                        self.fresh_dst = false;
+                        code
+                    }
                 };
                 self.line(&format!("{};", code));
             }
@@ -1699,6 +1721,18 @@ impl<'p, 'a> Gen<'p, 'a> {
             let _ = writeln!(out, "#include <{}>", h);
         }
         out.push('\n');
+        // Numbers aligned to 1 come first, since references to them may be in any struct
+        // or function type; the rest after the structs they name (`ua`).
+        let scalar = |t: &str| SCALARS.contains(&t);
+        for (k, t) in self.ua_types.borrow().iter().enumerate() {
+            if scalar(t) {
+                let _ = writeln!(
+                    out,
+                    "typedef __typeof__({}) zu{} __attribute__((aligned(1)));",
+                    t, k
+                );
+            }
+        }
         for (name, _, _) in &self.defs {
             let _ = writeln!(out, "typedef struct {} {};", name, name);
         }
@@ -1738,6 +1772,15 @@ impl<'p, 'a> Gen<'p, 'a> {
         }
         for i in 0..defs.len() {
             emit(i, &defs, &index, &packed, &mut done, &mut out);
+        }
+        for (k, t) in self.ua_types.borrow().iter().enumerate() {
+            if !scalar(t) {
+                let _ = writeln!(
+                    out,
+                    "typedef __typeof__({}) zu{} __attribute__((aligned(1)));",
+                    t, k
+                );
+            }
         }
         out.push('\n');
         out.push_str(&self.sites);
@@ -2302,12 +2345,13 @@ impl<'p, 'a> Gen<'p, 'a> {
                 _ if self.vs_elems(t) => format!("{p}.n = 0; {p}.bytes = 0; ", p = place),
                 _ => {
                     let el = t.elem().cloned().unwrap_or(Ty::u8());
-                    let arr = Arr {
-                        a: format!("(&{})", place),
-                        lay: layout(t).unwrap_or(Layout::Vec),
-                        ec: self.cty(&el, span),
-                        cap: cap_of(t),
-                    };
+                    let ec = self.cty(&el, span);
+                    let arr = self.arr(
+                        format!("(&{})", place),
+                        layout(t).unwrap_or(Layout::Vec),
+                        ec,
+                        cap_of(t),
+                    );
                     format!("{} ", arr.clear())
                 }
             };
@@ -2503,10 +2547,14 @@ impl<'p, 'a> Gen<'p, 'a> {
             let el = (**el).clone();
             return self.rvec_store(place, init, &el);
         }
-        // A map, set or pool starts empty on its data stack; `[]` is all that makes one.
+        // A map, set or pool starts empty on its data stack, so `[]` makes a new one with
+        // nothing more; assigned to one that exists, it empties it, as `clear()` does.
         if matches!(ty, Ty::Map(..) | Ty::Set(_) | Ty::Pool(_)) {
             if matches!(&init.kind, E::ArrayLit(items) if items.is_empty()) {
-                return "(void)0".into();
+                if fresh {
+                    return "(void)0".into();
+                }
+                return format!("({{ {} }})", self.reset_value(place, ty, init.span));
             }
             return self.unsupported(init.span, "copying a map, a set or a pool");
         }
@@ -2516,12 +2564,7 @@ impl<'p, 'a> Gen<'p, 'a> {
             // Cleared, then filled by pushing each element at the end.
             let el = (**el).clone();
             let ec = self.cty(&el, init.span);
-            let arr = Arr {
-                a: "_a".into(),
-                lay: layout(ty).unwrap_or(Layout::Vec),
-                ec: ec.clone(),
-                cap: 0,
-            };
+            let arr = self.arr("_a", layout(ty).unwrap_or(Layout::Vec), ec.clone(), 0);
             let fill = match &init.kind {
                 E::ArrayLit(items) => {
                     let mut out = String::new();
@@ -2873,12 +2916,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                 v, arr, v, arr, ap, arr
             ));
         }
-        let looped = Arr {
-            a: ap,
-            lay,
-            ec: ec.clone(),
-            cap: cap_of(&it),
-        };
+        let looped = self.arr(ap, lay, ec.clone(), cap_of(&it));
         let len = looped.len();
         let i = self.tmp("i");
         let (vname, vty) = match name {
@@ -3088,6 +3126,15 @@ impl<'p, 'a> Gen<'p, 'a> {
                 self.facts.names.get(&key(e.span)),
                 Some(NameRes::Local(_) | NameRes::Field(..))
             ),
+            // A variable-size field of a variable-size record, as `r.nums` or `it.sku`, is
+            // found from the record's bytes, a value rather than a place; what it views is
+            // still the record's.
+            E::Member { expr: base, .. }
+                if self.vs_class(&settle(self.ty(base).unref()))
+                    && self.vs(&settle(self.ty(e).unref())) =>
+            {
+                false
+            }
             E::This | E::Member { .. } | E::Index { .. } => true,
             E::Paren(x) => self.is_place(x),
             _ => false,
@@ -3357,12 +3404,8 @@ impl<'p, 'a> Gen<'p, 'a> {
                     let (Some(el), Some(lay)) = (from.elem().cloned(), layout(from)) else {
                         return self.unsupported(span, "this slice");
                     };
-                    let ca = Arr {
-                        a: "_c".into(),
-                        lay,
-                        ec: self.cty(&el, span),
-                        cap: k.size,
-                    };
+                    let ec = self.cty(&el, span);
+                    let ca = self.arr("_c", lay, ec, k.size);
                     format!(
                         "({{ __typeof__({}) *_c = &({}); int64_t _n = {}; (zr_slice){{{}, _n}}; }})",
                         code,
@@ -3806,6 +3849,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                 PostfixOp::Inc | PostfixOp::Dec => {
                     let (p, pt) = self.place(expr);
                     let ct = self.cty(&pt, e.span);
+                    let ptr = self.update_ptr(&ct, &p);
                     let step = self.arith_code(
                         if *op == PostfixOp::Inc {
                             BinOp::Add
@@ -3818,10 +3862,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                         e.span,
                     );
                     (
-                        format!(
-                            "({{ {} *_p = &({}); {} _o = *_p; *_p = {}; _o; }})",
-                            ct, p, ct, step
-                        ),
+                        format!("({{ {} {} _o = *_p; *_p = {}; _o; }})", ptr, ct, step),
                         pt,
                     )
                 }
@@ -3878,6 +3919,42 @@ impl<'p, 'a> Gen<'p, 'a> {
             }
             E::ArrayLit(_) => (self.unsupported(e.span, "an array literal here"), t),
             E::Discard => ("0".into(), t),
+        }
+    }
+
+    /// `_p`, a pointer to the place an update (`+=`, `++`) reads and writes once, through
+    /// its type aligned to 1 (`ua`): the place may be a field of a `packed` class, or an
+    /// element of an array inside a variable-size record, which sit at any address.
+    fn update_ptr(&self, ct: &str, place: &str) -> String {
+        format!("{} *_p = &({});", self.ua(ct), place)
+    }
+
+    /// A name for the C type `ec` aligned to 1, for reading an array's or a slice's
+    /// elements: one inside a variable-size record or a `packed` class may start at any
+    /// address, and a slice may view such an array, so element pointers are taken as
+    /// this type, which C reads and writes unaligned. On x86-64 and AArch64 that's the
+    /// same instructions (DESIGN §11).
+    fn ua(&self, ec: &str) -> String {
+        let mut types = self.ua_types.borrow_mut();
+        let k = match types.iter().position(|t| t == ec) {
+            Some(k) => k,
+            None => {
+                types.push(ec.to_string());
+                types.len() - 1
+            }
+        };
+        format!("zu{}", k)
+    }
+
+    /// An array's access helpers, with the 1-aligned name of its element type.
+    fn arr(&self, a: impl Into<String>, lay: Layout, ec: String, cap: u64) -> Arr {
+        let ua = self.ua(&ec);
+        Arr {
+            a: a.into(),
+            lay,
+            ec,
+            cap,
+            ua,
         }
     }
 
@@ -4131,12 +4208,7 @@ impl<'p, 'a> Gen<'p, 'a> {
         let loc = self.loc(span);
         let b = self.tmp("b");
         if let Some(lay) = layout(&arr).filter(|l| l.capped()) {
-            let ca = Arr {
-                a: b.clone(),
-                lay,
-                ec: ec.clone(),
-                cap: cap_of(&arr),
-            };
+            let ca = self.arr(b.clone(), lay, ec.clone(), cap_of(&arr));
             let fix = idx.replace("LEN", &ca.len()).replace("LOC", &loc);
             let at = ca.at("_ci");
             if !self.is_place(base) && !is_ref(&bt) {
@@ -4184,10 +4256,13 @@ impl<'p, 'a> Gen<'p, 'a> {
             );
         }
         let fix = idx.replace("LEN", &format!("{}.n", b)).replace("LOC", &loc);
+        // Through the element type aligned to 1, since the array may be inside a
+        // variable-size record (`ua`).
+        let ua = self.ua(&ec);
         (
             format!(
                 "(*({{ __typeof__({}) {} = {}; &(({}*){}.p)[{}]; }}))",
-                v, b, v, ec, b, fix
+                v, b, v, ua, b, fix
             ),
             el,
         )
@@ -4230,8 +4305,8 @@ impl<'p, 'a> Gen<'p, 'a> {
     ) -> (String, Ty) {
         // An index held in a reference, as `src[pos]` with an `i64& pos`, is its value.
         let it = settle(self.ty(index).unref());
-        let i = self.expr(index, &it);
-        let i = format!("(int64_t)({})", i);
+        let raw = self.expr(index, &it);
+        let i = index_c(&raw, &it);
         let oob = self.on_fail(34, "zr_ix_fail(LOC, _zxi, _zxn)".to_string());
         let empty = self.on_fail(
             34,
@@ -4241,8 +4316,13 @@ impl<'p, 'a> Gen<'p, 'a> {
             // In a versioned loop's copy, shown in range before the loop (DESIGN §14.2).
             ast::IndexMode::Checked if self.unchecked_ix.contains(&key(span)) => i,
             ast::IndexMode::Checked => format!("ZR_IX({}, LEN, {})", i, oob),
-            ast::IndexMode::FromEnd => format!("ZR_IX(LEN - {}, LEN, {})", i, oob),
-            ast::IndexMode::Wrap => format!("ZR_IX_WRAP({}, LEN, {})", i, empty),
+            ast::IndexMode::FromEnd => format!("ZR_IX_END({}, LEN, {})", i, oob),
+            // A u64 past i64's range, or a 128-bit index, wraps at its own width.
+            ast::IndexMode::Wrap => match wide_index(&it) {
+                Some(true) => format!("ZR_IX_WRAP_I((zr_i128)({}), LEN, {})", raw, empty),
+                Some(false) => format!("ZR_IX_WRAP_U((zr_u128)({}), LEN, {})", raw, empty),
+                None => format!("ZR_IX_WRAP({}, LEN, {})", i, empty),
+            },
             ast::IndexMode::Clamp => format!("ZR_IX_CLAMP({}, LEN, {})", i, empty),
         };
         self.elem_ptr(base, &fix, span)
@@ -4255,10 +4335,15 @@ impl<'p, 'a> Gen<'p, 'a> {
             Some(b) => {
                 let t = settle(self.ty(&b.expr).unref());
                 let v = self.expr(&b.expr, &t);
+                let v = index_c(&v, &t);
                 if b.from_end {
-                    format!("({} - (int64_t)({}))", len, v)
+                    // Saturated, as the index is, so a bound far past either end stays past it.
+                    format!(
+                        "({{ int64_t _zb; __builtin_sub_overflow({}, {}, &_zb) ? INT64_MAX : _zb; }})",
+                        len, v
+                    )
                 } else {
-                    format!("(int64_t)({})", v)
+                    v
                 }
             }
         }
@@ -4292,12 +4377,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                 v, v
             )
         };
-        let ca = Arr {
-            a: "_c".into(),
-            lay,
-            ec,
-            cap: cap_of(&arr),
-        };
+        let ca = self.arr("_c", lay, ec, cap_of(&arr));
         let l = self.slice_bound(lo, "0", "_n");
         let h = self.slice_bound(hi, "_n", "_n");
         let loc = self.loc(span);
@@ -4454,7 +4534,8 @@ impl<'p, 'a> Gen<'p, 'a> {
                 };
                 let v = self.expr(value, &vt);
                 let code = self.arith_code(bop, "*_p", &v, &pt, span);
-                format!("({{ {} *_p = &({}); *_p = {}; }})", ct, p, code)
+                let ptr = self.update_ptr(&ct, &p);
+                format!("({{ {} *_p = {}; }})", ptr, code)
             }
         }
     }
@@ -4775,6 +4856,7 @@ impl<'p, 'a> Gen<'p, 'a> {
             UnaryOp::PreInc | UnaryOp::PreDec => {
                 let (p, pt) = self.place(x);
                 let ct = self.cty(&pt, span);
+                let ptr = self.update_ptr(&ct, &p);
                 let step = self.arith_code(
                     if op == UnaryOp::PreInc {
                         BinOp::Add
@@ -4786,10 +4868,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                     &pt,
                     span,
                 );
-                (
-                    format!("({{ {} *_p = &({}); *_p = {}; }})", ct, p, step),
-                    pt,
-                )
+                (format!("({{ {} *_p = {}; }})", ptr, step), pt)
             }
         }
     }
@@ -5208,12 +5287,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                 let el = (**e).clone();
                 let ec = self.cty(&el, x.span);
                 let lay = layout(&t).unwrap_or(Layout::Slice);
-                let looped = Arr {
-                    a: format!("(&{})", v),
-                    lay,
-                    ec: ec.clone(),
-                    cap: cap_of(&t),
-                };
+                let looped = self.arr(format!("(&{})", v), lay, ec.clone(), cap_of(&t));
                 let (len, at) = (looped.len(), looped.at("_j"));
                 if el == Ty::u8() {
                     // A u8 array prints as its text (DESIGN §4.13).
@@ -6217,12 +6291,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                 v, a, v, a, a, a
             )
         };
-        let arr = Arr {
-            a: a.clone(),
-            lay,
-            ec: ec.clone(),
-            cap,
-        };
+        let arr = self.arr(a.clone(), lay, ec.clone(), cap);
         let len = arr.len();
         let res = |me: &mut Self| me.result_ty(&el, span);
         let put = |me: &mut Self, at: Where, x: String| -> CallOut {
@@ -6899,12 +6968,7 @@ impl<'p, 'a> Gen<'p, 'a> {
         if lay.capped() {
             *fails = true;
         }
-        let arr = Arr {
-            a: "_arr".into(),
-            lay,
-            ec: ec.clone(),
-            cap,
-        };
+        let arr = self.arr("_arr", lay, ec.clone(), cap);
         if let Some(build) = self.build_linked(&arr, &el, rhs, at, e.span) {
             stmts.push_str(&format!("{{ {} *_e; {} (void)_e; }} ", ec, build));
             return;
@@ -7249,12 +7313,7 @@ impl<'p, 'a> Gen<'p, 'a> {
         let ec = self.cty(&el, span);
         let rt = self.result_ty(&el, span);
         let (p, _) = self.place(x);
-        let arr = Arr {
-            a: "_a".into(),
-            lay,
-            ec: ec.clone(),
-            cap: cap_of(&arr_t),
-        };
+        let arr = self.arr("_a", lay, ec.clone(), cap_of(&arr_t));
         let code = format!(
             "({{ __typeof__({}) *_a = &({}); {} _v = {{0}}; uint8_t _s = 192; {} ({}){{_v, _s}}; }})",
             p,
@@ -7371,6 +7430,8 @@ struct Arr {
     lay: Layout,
     ec: String,
     cap: u64,
+    /// `ec` aligned to 1, for reading elements through a pointer (`Gen::ua`).
+    ua: String,
 }
 
 impl Arr {
@@ -7522,7 +7583,7 @@ impl Arr {
                 "(({}*){}->d.data)[zr_cur_at({}, {})]",
                 self.ec, self.a, self.a, i
             ),
-            _ => format!("(({}*){}->p)[{}]", self.ec, self.a, i),
+            _ => format!("(({}*){}->p)[{}]", self.ua, self.a, i),
         }
     }
 
@@ -7748,6 +7809,26 @@ struct CallOut {
     code: String,
     ret: Ty,
     fails: bool,
+}
+
+/// For an index of type `t` that `int64_t` can't hold all of: whether it's signed. A u64,
+/// u128 or i128 (DESIGN §9.1); None for the rest, which convert as they are.
+fn wide_index(t: &Ty) -> Option<bool> {
+    match t {
+        Ty::Prim(p) if p.is_int() && !signed(*p) && bits(*p) >= 64 => Some(false),
+        Ty::Prim(p) if p.is_int() && signed(*p) && bits(*p) == 128 => Some(true),
+        _ => None,
+    }
+}
+
+/// An index of type `t` as an `int64_t`: as it is when every value fits, and otherwise
+/// saturated, so that a check finds it out of range rather than its low 64 bits.
+fn index_c(v: &str, t: &Ty) -> String {
+    match wide_index(t) {
+        Some(false) => format!("ZR_IX_SAT_U((zr_u128)({}))", v),
+        Some(true) => format!("ZR_IX_SAT_I((zr_i128)({}))", v),
+        None => format!("(int64_t)({})", v),
+    }
 }
 
 fn strip_paren(e: &Expr) -> &Expr {

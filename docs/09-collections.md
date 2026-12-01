@@ -61,7 +61,9 @@ fig = 1
 | `clear()` | `void` | | a removal under rule R |
 | `len` | `i64` | | the number of entries |
 
-`get`, `put`, `has`, `getOrAdd` and `remove` take constant time on average.
+`get`, `put`, `has`, `getOrAdd` and `remove` take constant time on average. Assigning
+`[]` to a map that exists, as `m = [];`, empties it as `clear()` does, through a
+`hashmap&` too, and the same holds for sets and pools.
 
 ### Missing keys
 
