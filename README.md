@@ -131,6 +131,7 @@ All ten programs in `examples/` run. The two largest are:
   collector.
 
 `compiler/README.md` lists what's done and what isn't, in detail.
+[`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) lists what the compiler accepts and isn't right yet.
 
 ## Building
 
@@ -194,6 +195,7 @@ again skips the C compiler. That is `$CC` if set, then clang, then gcc.
 
 | File | What it holds |
 |---|---|
+| [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) | what the compiler accepts and isn't right yet, with how to avoid it |
 | [`docs/`](docs) | the documentation: every feature, with examples the tests compile and run |
 | [`DESIGN.md`](DESIGN.md) | the language: every decision, its status and its reasons |
 | [`GRAMMAR.md`](GRAMMAR.md) | the grammar |

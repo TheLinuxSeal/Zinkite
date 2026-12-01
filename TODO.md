@@ -250,8 +250,7 @@ println(/* the escaped view */);
   Fixed: updates, array and slice elements, sorts and references to numbers go through
   types aligned to 1 (`zuN`), the same machine code on every benchmark; UBSan finds
   nothing. Left: a reference to a struct element of an array inside a record is still a
-  plain pointer (GCC drops the alignment of a typedef of a struct made before its
-  definition, which fields need), DESIGN §11.
+  plain pointer, now in [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
 - [x] Not memory bugs, but C that doesn't compile: `it.sku.len` on a `u8[.*]` field of a
   loop variable, `x.nums.fill(7)` on a variable-size record, `for (u8 c : r.name)`
   through a reference. `m = []` through a `hashmap&` parameter compiles to `(void)0`.
