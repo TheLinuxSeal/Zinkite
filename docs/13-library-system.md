@@ -152,13 +152,13 @@ or its standard input needs one loop, a [repeat loop](07-errors.md#repeat-loops)
 import zink.io.*;
 
 // number: print each line of a file, or of stdin, with its number.
-u8 main(string[.] args) {
+void main(string[.] args) {
     File input = stdin;
     if (args.len > 0) {
         File f @err = File.open(args[0]);
         if (err) {
             errprintln("number: can't open ${args[0]}: ${status.message(err)}");
-            return 1;
+            return #1;
         }
         input = f;
     }
@@ -170,9 +170,8 @@ u8 main(string[.] args) {
     }
     if (why != status.END) {
         errprintln("number: ${status.message(why)}");
-        return 1;
+        return #1;
     }
-    return 0;
 }
 ```
 
@@ -734,12 +733,12 @@ all gone: true
 ```java
 import zink.io.*;
 
-u8 main() {
+void main() {
     u8[..>] tmp = [];
     File f @err = fs.tempFile(tmp);
     if (err) {
         errprintln("can't make a temporary file: ${status.message(err)}");
-        return 1;
+        return #1;
     }
     defer @_ = fs.remove(tmp);
     f.println("scratch");
@@ -748,7 +747,6 @@ u8 main() {
     f.close();
     Stat s = fs.stat(tmp);
     println("read back '${back.trim()}', mode ${s.mode.oct()}, named ${path.base(tmp).startsWith("zink-")}");
-    return 0;
 }
 ```
 
@@ -1044,11 +1042,11 @@ bool e.ok()                                                     // code 0 and no
 ```java
 import zink.os.*;
 
-u8 main() {
+void main() {
     println("before exec");
     u8 err = @process.exec("sh", ["-c", "echo \"now $0, exiting 4\"; exit 4"]);
     errprintln("exec failed: ${status.message(err)}");
-    return 1;
+    return #1;
 }
 ```
 
@@ -1408,7 +1406,7 @@ arguments against them, and generates `--help`.
 ```java
 import zink.cli.*;
 
-u8 main(string[.] args) {
+void main(string[.] args) {
     Args cli = new Args("csvsort", "Sort CSV rows by one column.");
     cli.flag('n', "numeric", "compare the column as numbers");
     cli.flag('r', "reverse", "sort in descending order");
@@ -1416,17 +1414,16 @@ u8 main(string[.] args) {
     cli.positional("file", "input file; stdin when left out");
     u8 code @stop = cli.parseOrStop(args);
     if (stop) {
-        return code;
+        return #code;
     }
 
     bool numeric = cli.has("numeric");
     i64 column @bad = cli.getI64("column", 1);
     if (bad || column < 1) {
-        return cli.usageError("--column takes a number from 1");
+        return #(cli.usageError("--column takes a number from 1"));
     }
     string file = cli.get("file", "");
     println("numeric ${numeric}, reverse ${cli.has("reverse")}, column ${column}, file '${file}'");
-    return 0;
 }
 ```
 
@@ -1480,10 +1477,11 @@ u8 cli.usageError(string message)      // prints "program: message" and the usag
 - **`parseOrStop` is for `main`**, which is the only place a program can end. After
   `--help` or `--version` it prints what was asked for on stdout and fails with `END`;
   after a usage error it prints the error and the usage line on stderr and fails with
-  `INVALID`. Either way its value is the exit status `main` should return: 0 after
-  `--help` and `--version`, 2 after a usage error, as getopt-based tools and Python's
-  argparse give. With no failure it gives 0.
-- **`return cli.usageError("...");`** gives the same for a value the program itself
+  `INVALID`. Either way its value is the exit status for `main` to return, as
+  `return #code;`: 0 after `--help` and `--version`, 2 after a usage error, as getopt-based
+  tools and Python's argparse give. With no failure it gives 0. It is a value, not the
+  status, because as a status 2 would be `NOT_FOUND`.
+- **`return #(cli.usageError("..."));`** gives the same for a value the program itself
   rejects.
 - **`parse` doesn't print**, so a program can report a usage error its own way, or parse
   several argument lists, such as a subcommand's.
@@ -1552,19 +1550,18 @@ an undeclared name: INVALID
 ```java
 import zink.cli.*;
 
-u8 main(string[.] args) {
+void main(string[.] args) {
     Args cli = new Args("greet", "Say hello.");
     cli.flag('l', "loud", "shout");
     u8 code @stop = cli.parseOrStop(args);
     if (stop) {
-        return code;
+        return #code;
     }
     if (cli.has("lound")) {
         println("HELLO");
     } else {
         println("hello");
     }
-    return 0;
 }
 ```
 

@@ -109,8 +109,7 @@ void main() {
 - **The value is still returned** with a failing status: `limit(200)` gives 200 with
   status 1. What the value should be on failure is up to the function (see
   [The value on failure](#the-value-on-failure)).
-- **`main` can't set a status.** Its exit status is the value it returns (see
-  [The exit status](#the-exit-status)).
+- **In `main`, the status is the exit status** (see [The exit status](#the-exit-status)).
 
 Other integer types aren't statuses. The compiler says how to convert:
 
@@ -1089,21 +1088,20 @@ status code". See [What isn't there yet](15-not-yet.md).
 
 ## The exit status
 
-`u8 main` returns the program's exit status, and a failure is often reported as its own
-code:
+`main` fails as any function does, and the operating system, which called it, reads its
+status as the exit status. A failure is often reported as its own code:
 
 ```java
 import zink.io.*;
 
-u8 main() {
+void main() {
     string path = "/nonexistent/settings.txt";
     u8[.] text @err = File.readAll(path);
     if (err) {
         errprintln("can't read ${path}: ${status.message(err)}");
-        return err;
+        return #err;
     }
     print(text);
-    return 0;
 }
 ```
 
@@ -1111,20 +1109,21 @@ u8 main() {
 can't read /nonexistent/settings.txt: No such file or directory
 ```
 
-- **A `void main` that returns exits with 0**, and a `u8 main` exits with what it returns,
-  0 when it falls off its end.
+- **`return #code;` exits with `code`**, and `return;` or falling off the end with 0. The
+  status goes to the exit status quietly, with no message: `main` returning it is what reads
+  it, and `main` has usually said what went wrong by then.
 - **A program stopped by a failure nothing read exits with 1.**
-- **`main` can't set a status.** `return #1;` in `main` is an error:
+- **`main` returns no value.** `u8 main` is an error, and so is a value after `return`:
 
 ```java
 void main() {
-    return #1;
+    return 1;
 }
 ```
 
 ```error
-example.zn:2:5: error: `main` can't set a status
-help: return the exit status instead: `return 1;` (DESIGN §8.6)
+example.zn:2:12: error: `main` returns nothing, so `return` takes no value
+help: the exit status is the status `main` returns: `return #1;` (DESIGN §8.6)
 ```
 
 - **Common codes don't collide with the shell's own values** (126, 127, and 129–192 for
@@ -1307,7 +1306,7 @@ working on, and returns a nonzero exit status:
 ```java
 import zink.io.*;
 
-u8 main() {
+void main() {
     string made = "/tmp/zink-docs-07-stat.txt";
     File.writeAll(made, "twelve bytes");
     string[.] paths = [made, "/nonexistent/a.txt"];
@@ -1322,7 +1321,7 @@ u8 main() {
         println("${p}: ${st.size} bytes");
     }
     fs.remove(made);
-    return code;
+    return #code;
 }
 ```
 

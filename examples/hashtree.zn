@@ -64,14 +64,14 @@ class Row {
     u8 err;
 }
 
-u8 main(string[.] args) {
+void main(string[.] args) {
     Args cli = new Args("hashtree", "The SHA-256 of every file under a directory, by a pool of threads.");
     cli.option('j', "jobs", "N", "how many threads hash files (as many as there are processors)");
     cli.positional("dir", "the directory to walk (.)");
     u8 code @stop = cli.parseOrStop(args);
-    if (stop) { return code; }
+    if (stop) { return #code; }
     i64 workers @bad = cli.getI64("jobs", thread.cores());
-    if (bad || workers < 1 || workers > 1024) { return cli.usageError("--jobs takes a number from 1 to 1024"); }
+    if (bad || workers < 1 || workers > 1024) { return #(cli.usageError("--jobs takes a number from 1 to 1024")); }
     string root = cli.get("dir", ".");
 
     queue<Job> jobs = [];
@@ -118,7 +118,7 @@ u8 main(string[.] args) {
     for (Row& r : rows) {
         if (r.err == 0) { println("${r.digest.hex()}  ${nameOf(names, r)}"); }
     }
-    return failed ? 1 : 0;
+    return #(failed ? 1 : 0);
 }
 
 string nameOf(string names, Row r) { return names[r.start:r.start + r.len]; }

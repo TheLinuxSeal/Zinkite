@@ -106,19 +106,18 @@ hello, world
 ## Arguments and the exit status
 
 `main` can take the command-line arguments, as `string[.] args`, a frozen array of views of
-them. `args[0]` is the first argument, not the program's name. A `u8 main` returns the
-exit status:
+them. `args[0]` is the first argument, not the program's name. The status `main` returns
+is the exit status:
 
 ```java
-u8 main(string[.] args) {
+void main(string[.] args) {
     if (args.len == 0) {
         errprintln("usage: greet NAME...");
-        return 2;
+        return #2;
     }
     for (string name : args) {
         println("hello, ${name}");
     }
-    return 0;
 }
 ```
 
@@ -132,11 +131,10 @@ $ echo $?
 2
 ```
 
-- **`void main()` and `void main(string[.] args)`** always exit with 0.
-- **`u8 main()` and `u8 main(string[.] args)`** exit with the value they return. Falling
-  off the end of one returns 0, as in C.
-- **The status is a `u8`** because Linux keeps only the low 8 bits of an exit status: with
-  a wider type, `return 256;` would reach the shell as 0, which means success.
+- **`main` returns `void`**, as `void main()` or `void main(string[.] args)`, and fails
+  like any other function: `return #2;` gives the status 2, and the operating system, which
+  called it, gets that as the exit status. Falling off the end, or `return;`, exits with 0.
+- **A status is a `u8`**, which suits an exit status: Linux keeps only its low 8 bits.
 - **A failure that nothing reads stops the program** with a message naming its line, and
   exit status 1 ([Errors and statuses](07-errors.md)).
 - `errprintln` and `errprint` write to standard error.
@@ -144,9 +142,9 @@ $ echo $?
 A program whose `main` returns 3:
 
 ```java
-u8 main() {
+void main() {
     println("checking");
-    return 3;
+    return #3;
 }
 ```
 

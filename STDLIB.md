@@ -582,11 +582,11 @@ cli.flag('r', "reverse", "sort in descending order");
 cli.option('k', "column", "N", "sort by column N, counting from 1");
 cli.positional("file", "input file; stdin when left out");
 u8 code @stop = cli.parseOrStop(args);
-if (stop) { return code; }
+if (stop) { return #code; }
 
 bool numeric = cli.has("numeric");
 i64 column @bad = cli.getI64("column", 1);
-if (bad || column < 1) { return cli.usageError("--column takes a number from 1"); }
+if (bad || column < 1) { return #(cli.usageError("--column takes a number from 1")); }
 string file = cli.get("file", "");
 ```
 
@@ -635,8 +635,8 @@ ArgIterator cli.restValues()
   - flags alone or combined (`-n`, `-nr`);
   - values after a space, attached, or after `=` (`-k 3`, `-k3`, `--column 3`, `--column=3`);
   - `--`, which ends the options.
-- **`parseOrStop` is for `main`**, which is the only place a program can end (DESIGN §7.6). After `--help` or `--version` it prints what was asked for and fails with `END`; after a usage error it prints the error and the usage line and fails with `INVALID`. Either way, its value is the exit status `main` should return: 0, or 2.
-- **Usage errors**: an unknown option, a missing value, or an extra argument. Exit status 2 for them follows getopt-based tools and Python's argparse. `return cli.usageError("...");` gives the same for a value the program itself rejects.
+- **`parseOrStop` is for `main`**, which is the only place a program can end (DESIGN §7.6). After `--help` or `--version` it prints what was asked for and fails with `END`; after a usage error it prints the error and the usage line and fails with `INVALID`. Either way, its value is the exit status for `main` to return, as `return #code;`: 0, or 2. It is a value rather than the status because 2 is the usual exit status for a usage error, where as a status 2 would be `NOT_FOUND`.
+- **Usage errors**: an unknown option, a missing value, or an extra argument. Exit status 2 for them follows getopt-based tools and Python's argparse. `return #(cli.usageError("..."));` gives the same for a value the program itself rejects.
 - **The fallback is used only when the option is absent.** A value that doesn't parse gives the zero value with `INVALID`.
 - **Values are views into `args`**, so nothing is copied, and `cli` can't outlive `args`.
 - **Storage**: declared options sit in a capped table inside `Args`, so a 65th option fails with `FULL`. The values found go in its one growable field.
@@ -1371,11 +1371,11 @@ import zink.data.*;
 import zink.json.*;
 import zink.yaml.*;
 
-u8 main() {
+void main() {
     u8[.] text @err = stdin.readAll();
     if (err) {
         errprintln("yaml2json: ${status.message(err)}");
-        return err;
+        return #err;
     }
 
     u8[..>] strings = [];
@@ -1385,7 +1385,7 @@ u8 main() {
     if (bad) {
         ParseError e = p.error();
         errprintln("yaml2json: line ${e.line}, column ${e.column}: ${e.message}");
-        return bad;
+        return #bad;
     }
 
     u8[..>] out = [];
@@ -1394,7 +1394,6 @@ u8 main() {
         errprintln("yaml2json: .inf and .nan have no JSON form; wrote null");
     }
     println(out);
-    return 0;
 }
 ```
 
@@ -1554,16 +1553,16 @@ import vendor.gl.*;
 
 class Vertex { f32 x; f32 y; f32 r; f32 g; f32 b; }      // needs C layout (DESIGN §17)
 
-u8 main() {
+void main() {
     u8 err = @glfw.init();
-    if (err) { errprintln("no display: ${status.message(err)}"); return err; }
+    if (err) { errprintln("no display: ${status.message(err)}"); return #err; }
     defer glfw.terminate();
 
     glfw.windowHint(glfw.CONTEXT_VERSION_MAJOR, 3);
     glfw.windowHint(glfw.CONTEXT_VERSION_MINOR, 3);
     glfw.windowHint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE);
     GlfwWindow w @noWindow = glfw.createWindow(800, 600, "triangle");
-    if (noWindow) { return noWindow; }
+    if (noWindow) { return #noWindow; }
     defer w.destroy();
     w.makeContextCurrent();
     glfw.loadGl();                                         // OpenGL's functions, through glfwGetProcAddress
@@ -1583,7 +1582,6 @@ u8 main() {
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         w.swapBuffers();
     }
-    return 0;
 }
 ```
 

@@ -23,20 +23,20 @@ class Hit {
     i64 line;
 }
 
-u8 main(string[.] args) {
+void main(string[.] args) {
     Args cli = new Args("grepish", "Print the lines of a file that contain a word.");
     cli.flag('n', "number", "show line numbers");
     cli.positional("word", "what to look for");
     cli.positional("file", "the file to search");
     u8 code @stop = cli.parseOrStop(args);
-    if (stop) { return code; }
+    if (stop) { return #code; }
     string word = cli.get("word", "");
 
     // Read straight into text's own storage, freed at the end of main.
     u8[.] text @err = File.readAll(cli.get("file", ""));
     if (err != 0) {
         errprintln("grepish: ${status.message(err)}");
-        return 2;
+        return #2;
     }
 
     Hit[..>] hits = [];
@@ -49,7 +49,7 @@ u8 main(string[.] args) {
         if (cli.has("number")) { print("${h.line}: "); }
         println(h.text);
     }
-    return hits.len > 0 ? 0 : 1;
+    return #(hits.len > 0 ? 0 : 1);
 }
 ```
 

@@ -920,7 +920,12 @@ fn status_writes() {
         "void f() { return #status.not_found; }\n",
         "isn't a status code",
     );
-    rejects("void main() { return #1; }\n", "`main` can't set a status");
+    // `main`'s status is the exit status (DESIGN §8.6).
+    ok("void main() { return #1; }\n");
+    rejects(
+        "void main() { return 1; }\n",
+        "`main` returns nothing, so `return` takes no value | the exit status is the status `main` returns: `return #1;`",
+    );
     rejects(
         &body("i64 x = 0; u8 e = @x;"),
         "`@` reads the status of something that can fail",
@@ -1056,10 +1061,8 @@ fn return_pass_on() {
         "{}i64 g(i64 x) {{ func(i64 => i64) h = (i64 y) => {{ return ## f(y); }}; return ## h(x); }}\nvoid main() {{ i64 y @e = g(1); }}\n",
         f
     ));
-    rejects(
-        &format!("{}void main() {{ return ## v(1); }}\n", f),
-        "`main` can't set a status",
-    );
+    // From `main`, the call's status is the exit status (DESIGN §8.6).
+    ok(&format!("{}void main() {{ return ## v(1); }}\n", f));
     rejects(
         &format!("{}i64 g(i64 x) {{ return ##; }}\nvoid main() {{ }}\n", f),
         "`##` passes on a call's value and status, so a call comes after it",
@@ -1169,11 +1172,13 @@ fn text() {
 
 #[test]
 fn main_signature() {
-    ok("u8 main(string[.] args) { return 0; }\n");
+    ok("void main(string[.] args) { if (args.len == 0) { return #2; } }\n");
+    // The exit status is the status `main` returns, not a value (DESIGN §8.6).
     rejects(
-        "i64 main() { return 0; }\n",
-        "`main` returns `void`, or `u8`",
+        "u8 main(string[.] args) { return 0; }\n",
+        "`main` returns `void`: the status it returns is the exit status | write `void main`, and return the exit status as a status: `return #1;`",
     );
+    rejects("i64 main() { return 0; }\n", "`main` returns `void`");
     rejects(
         "void main(i64 n) { }\n",
         "`main` takes no parameters, or `string[.] args`",
@@ -1636,7 +1641,7 @@ fn plain_parameters_are_read_only_copies() {
         "`p` is a plain parameter",
     );
     rejects(
-        "u8 main(string[.] args) { args[1:].sort(); return 0; }\n",
+        "void main(string[.] args) { args[1:].sort(); }\n",
         "`args` is a plain parameter",
     );
     rejects(

@@ -10,7 +10,7 @@ class Keyed {
     string line;        // a view into the input text
 }
 
-u8 main(string[.] args) {
+void main(string[.] args) {
     Args cli = new Args("sortlines", "Sort lines of text.");
     cli.flag('r', "reverse", "largest first");
     cli.flag('n', "numeric", "compare the number each line starts with; no number counts as 0");
@@ -20,22 +20,22 @@ u8 main(string[.] args) {
     cli.option(0, "top", "N", "print only the first N lines");
     cli.positional("file", "input file; stdin when left out");
     u8 code @stop = cli.parseOrStop(args);
-    if (stop) { return code; }
+    if (stop) { return #code; }
 
     bool numeric = cli.has("numeric");
     bool natural = cli.has("natural");
     bool reverse = cli.has("reverse");
     bool unique = cli.has("unique");
-    if (numeric && natural) { return cli.usageError("-n and -V can't be combined"); }
+    if (numeric && natural) { return #(cli.usageError("-n and -V can't be combined")); }
     i64 top @badTop = cli.getI64("top", i64.MAX);
-    if (badTop || top < 0) { return cli.usageError("--top takes a number from 0"); }
+    if (badTop || top < 0) { return #(cli.usageError("--top takes a number from 0")); }
 
     u8[..>] text = [];                          // the whole input; it only grows, so views into it stay valid
     string file = cli.get("file", "");
     u8 err = file == "" ? @stdin.readAll(text) : @File.readAll(file, text);
     if (err) {
         errprintln("sortlines: can't read ${file == "" ? "stdin" : file}: ${status.message(err)}");
-        return 1;
+        return #1;
     }
 
     string[..~] lines = [];                     // views into text
@@ -66,5 +66,4 @@ u8 main(string[.] args) {
 
     i64 shown = min(top, lines.len);
     for (i64 i = 0; i < shown; i++) { println(lines[i]); }
-    return 0;
 }

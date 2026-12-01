@@ -1246,22 +1246,20 @@ void main() {
 
 ## `main`
 
-A program starts at `main`, a top-level function of a script file. It has one of four
+A program starts at `main`, a top-level function of a script file. It has one of two
 forms:
 
 ```java no-check
 void main() { ... }
 void main(string[.] args) { ... }
-u8 main() { ... }
-u8 main(string[.] args) { ... }
 ```
 
 ```java
-u8 main(string[.] args) {
+void main(string[.] args) {
     for (string a : args) {
         println(a);
     }
-    return (u8) args.len;
+    return #((u8) args.len);
 }
 ```
 
@@ -1275,28 +1273,28 @@ $ echo $?
 
 - **`args`** holds the command-line arguments, without the program's name, as a frozen
   array of `string` views. `args.len` counts them.
-- **`void main` exits with 0**, and **`u8 main` with what it returns**; falling off the
-  end of a `u8 main` returns 0, as in C.
-- **The exit status is a `u8`** because Linux keeps only its low 8 bits, and a wider type
-  would let `return 256;` reach the shell as success.
-- **`main` can't set a status**: `return #1;` is an error that suggests `return 1;`. A
-  status is for a caller, and `main` has none.
+- **The status `main` returns is the exit status**, as `return #2;`: `main` fails like any
+  other function, and the operating system is the caller that reads it. Falling off the
+  end, or `return;`, exits with 0. A status is a `u8`, as an exit status is: Linux keeps
+  only its low 8 bits.
+- **`main` returns no value**: `u8 main` is an error that says to return the exit status as
+  a status, and so is `return 1;` in `main`.
 - **There is no `exit`.** Only returning from `main` ends a program, so a function deep
   in it fails with a status, and its callers pass it up
   ([Errors and statuses](07-errors.md#the-exit-status)).
 - **A failure nothing reads stops the program** with exit status 1, and a message on
   standard error that names the line.
-- **Any other form is an error.** `i32 main()` is one that says `main` returns `void`, or
-  `u8` for the exit status, and so is a parameter of another type:
+- **Any other form is an error.** `i32 main()` is one that says `main` returns `void`, and
+  so is a parameter of another type:
 
 ```java
-u8 main(string[..>] args) {
-    return 0;
+void main(string[..>] args) {
+    println("${args.len}");
 }
 ```
 
 ```error
-example.zn:1:4: error: `main` takes no parameters, or `string[.] args` (DESIGN §8.6)
+example.zn:1:6: error: `main` takes no parameters, or `string[.] args` (DESIGN §8.6)
 ```
 
 A file with no `main` passes `zink check`, which checks a file whether or not it is a whole

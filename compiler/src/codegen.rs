@@ -684,8 +684,9 @@ impl<'p, 'a> Gen<'p, 'a> {
     /// A function of the program's returns a nonzero status: an entry in the trail, only
     /// on the failing path, so a success costs nothing (DESIGN §7.6). `passes_on`: the
     /// status is one the function read, or the return is in a branch that tests one, so it
-    /// continues that failure's trail.
-    fn set_at(&mut self, nonzero: &str, st: &str, passes_on: bool, span: Span) {
+    /// continues that failure's trail. `st` is the status's code, and `held` where it was
+    /// put once computed.
+    fn set_at(&mut self, held: &str, st: &str, passes_on: bool, span: Span) {
         if st == "0" || self.fn_label.is_empty() {
             return;
         }
@@ -696,11 +697,16 @@ impl<'p, 'a> Gen<'p, 'a> {
         } else {
             "0"
         };
-        let code = format!("zr_trail_ret({}, {}, {});", loc, st, g);
+        // A constant as it is; anything else from where it was put, so it runs once.
         if st.parse::<u8>().is_ok() {
-            self.line(&code);
+            self.line(&format!("zr_trail_ret({}, {}, {});", loc, st, g));
         } else {
-            self.line(&format!("if ({}) {}", nonzero, code));
+            self.line(&format!(
+                "if ({h} != 0) zr_trail_ret({}, {h}, {});",
+                loc,
+                g,
+                h = held
+            ));
         }
     }
 
@@ -1330,8 +1336,8 @@ impl<'p, 'a> Gen<'p, 'a> {
         self.block_stmts(&body.stmts);
         self.base_name = None;
         let based = std::mem::take(&mut self.base_used);
-        // Falling off the end returns status 0, and 0 from `u8 main` (DESIGN §7.2, §8.6).
-        if (self.fails && m_ret == Ty::Void) || (self.is_main && m_ret == Ty::u8()) {
+        // Falling off the end returns status 0 (DESIGN §7.2).
+        if self.fails && m_ret == Ty::Void {
             self.line("return 0;");
         }
         let mut out = self.take_body();
@@ -1382,7 +1388,8 @@ impl<'p, 'a> Gen<'p, 'a> {
             } else {
                 format!("{}(zr_args)", name)
             };
-            let body = if m.ret == Ty::u8() {
+            // The status `main` returns is the exit status (DESIGN §8.6).
+            let body = if m.can_fail {
                 format!("    int status = {};", call)
             } else {
                 format!("    {};\n    int status = 0;", call)
@@ -2664,7 +2671,7 @@ impl<'p, 'a> Gen<'p, 'a> {
             if self.rec_ctor.is_some() {
                 let t = self.tmp("ret");
                 self.line(&format!("uint8_t {} = {};", t, st));
-                self.set_at(&format!("{} != 0", t), &st, passes_on, span);
+                self.set_at(&t, &st, passes_on, span);
                 let st = if st == "0" { st } else { t };
                 let end = self.record_ctor_end(&st);
                 self.line(&end);
@@ -2673,7 +2680,7 @@ impl<'p, 'a> Gen<'p, 'a> {
             if self.fails {
                 let t = self.tmp("ret");
                 self.line(&format!("uint8_t {} = {};", t, st));
-                self.set_at(&format!("{} != 0", t), &st, passes_on, span);
+                self.set_at(&t, &st, passes_on, span);
                 // A constructor that fails leaves its class's zero value: the fields it
                 // set are reset (DESIGN §6.2).
                 if st != "0" {
@@ -2732,14 +2739,14 @@ impl<'p, 'a> Gen<'p, 'a> {
                 let t = self.tmp("ret");
                 self.line(&format!("{} {} = {{{}, {}}};", rc, t, v, st));
                 self.run_defers(0);
-                self.set_at(&format!("{}.s != 0", t), &st, passes_on, span);
+                self.set_at(&format!("{}.s", t), &st, passes_on, span);
                 self.line(&format!("return {};", t));
             }
             (true, None) => {
                 let t = self.tmp("ret");
                 self.line(&format!("uint8_t {} = {};", t, st));
                 self.run_defers(0);
-                self.set_at(&format!("{} != 0", t), &st, passes_on, span);
+                self.set_at(&t, &st, passes_on, span);
                 self.line(&format!("return {};", t));
             }
             (false, Some(v)) => {
@@ -2750,11 +2757,7 @@ impl<'p, 'a> Gen<'p, 'a> {
             }
             (false, None) => {
                 self.run_defers(0);
-                if self.is_main && ret == Ty::u8() {
-                    self.line("return 0;");
-                } else {
-                    self.line("return;");
-                }
+                self.line("return;");
             }
         }
     }

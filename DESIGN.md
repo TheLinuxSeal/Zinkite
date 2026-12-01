@@ -75,7 +75,7 @@ Left out to stay light: inheritance, exceptions, destructors, reflection, dynami
 | Conditional compilation | `#if` / `#else` / `#endif` | Decided | 8.3 |
 | Packages and imports | Java-style packages that match directories; `import a.b.C as D` for aliases | Decided | 8.4, 8.5 |
 | Script files | A file with no class declaration is allowed; its top-level methods and fields go into a hidden class | Decided | 8.6 |
-| Exit status | `u8 main(...)` returns it; `void main` exits with 0; there is no `exit` | Decided | 8.6 |
+| Exit status | the status `void main` returns, as `return #2;`; there is no `exit` | Decided | 8.6 |
 | Static initialization | Every static field is set before `main`, in dependency order; initializers that depend on each other in a loop are a compile error | Decided | 8.7 |
 | String interpolation | `"${expr}"`; otherwise `$` only marks a chunked index in types (§4.1) | Decided | 4.11 |
 | Statements and expressions | Java's, plus `var`, for-each, arrow-only `switch`, simple enums | Decided | 9.4 |
@@ -983,7 +983,7 @@ Status codes follow Linux's `errno` numbers, with Zinkite's own codes from 192 u
 File f @err = File.open(path);
 if (err) {
     errprintln("can't open ${path}: ${status.message(err)}");   // "No such file or directory"
-    return err;                                                 // in u8 main: the exit status
+    return #err;                                                // in main: the exit status
 }
 ```
 
@@ -1037,7 +1037,7 @@ if (err) {
   | `ABANDONED` | 200 | The call didn't finish: a failure nothing read inside it stopped it, and `@^` caught that (§7.3, §7.6) |
 
 - **The numbers are Linux's generic table**, which x86-64, AArch64 and RISC-V share. A port to a system with other numbers would translate its errors into these.
-- **Exit statuses**: the value `u8 main` returns becomes the exit status. Common codes don't collide with the shell's special values (126, 127, and 129–192 for death by signals 1–64). Zinkite's own codes start at 192, which overlaps only signal 64, one that programs rarely receive. Scripts that check particular exit codes should still return fixed numbers of their own.
+- **Exit statuses**: the status `main` returns becomes the exit status. Common codes don't collide with the shell's special values (126, 127, and 129–192 for death by signals 1–64). Zinkite's own codes start at 192, which overlaps only signal 64, one that programs rarely receive. Scripts that check particular exit codes should still return fixed numbers of their own.
 - **A program's own codes** (224–255) have no built-in description: `status.message` gives "Error 230" for them.
 - One status can say why a call failed, but not carry details such as a file name. The caller writes the message, and it knows the path anyway.
 
@@ -1161,12 +1161,12 @@ void main(string[.] args) {
 ```
 
 - **The compiler wraps the file in a hidden class.** Its top-level methods and fields become `static` members of that class, so they work exactly like static members everywhere else.
-- **Entry point**: `main()` or `main(string[.] args)` at the top level, returning `void` or `u8`. Directives (§8.2) go at the top of the file as usual.
-- **Exit status** (Decided):
-  - `u8 main(...)` returns the status, and falling off its end returns 0, as in C;
-  - `void main(...)` always exits with 0;
-  - the status is a `u8` because Linux keeps only its low 8 bits. With a wider type, `return 256;` would reach the shell as 0, which means success;
-  - `main` can't set a status: `return #1;` in `main` is an error that suggests `return 1;`;
+- **Entry point**: `void main()` or `void main(string[.] args)` at the top level. Directives (§8.2) go at the top of the file as usual.
+- **Exit status** (Decided; revised 2026-11-30):
+  - `main` fails as any function does, and the operating system is its caller: the status it returns is the exit status, as `return #2;` or `return #err;`. `return;` and falling off its end exit with 0;
+  - the operating system reads it quietly: returning a failure from `main` prints nothing, since returning it is what reads it, and `main` has usually said what went wrong by then. A failure nothing read inside still stops the program with its message and the trail;
+  - the status is a `u8`, which suits an exit status: Linux keeps only its low 8 bits, so a wider one would let 256 reach the shell as 0, which means success;
+  - `main` returns no value: `u8 main` and `return 1;` in `main` are errors that suggest `void main` and `return #1;`. Until 2026-11-30, `u8 main` returned its exit status as a value and `main` couldn't set a status; now `main` is a function like the rest, as a worker's lambda is, whose status `w.join()` fails with (§12.9);
   - there is no `exit`: only returning from `main` ends a program, so a function deep in it fails with a status and its callers pass it up (§7.6);
   - a program stopped by a failure nothing read exits with 1 (§7.6).
 - **A script file can also declare classes and interfaces**, which are visible only inside that file.
@@ -1972,7 +1972,7 @@ Measured on 2026-11-17 with hand-written C models of both designs (`bench/record
 76. A `package` line that doesn't match the file's directory is an error, and the source root is inferred correctly from the entry file.
 77. Importing a package-private declaration from another package is an error; circular imports between packages compile.
 78. A file with only top-level methods and fields compiles; `main()` and `main(string[.] args)` both work, returning `void` or `u8`; importing from a script file is a compile error.
-79. `u8 main` returning 3 exits with status 3, and falling off its end exits with 0; `return #1;` in `main` and `return 300;` in `u8 main` are compile errors.
+79. `void main` returning `#3` exits with status 3, with no message, and falling off its end or `return;` exits with 0; `u8 main`, `return 1;` in `main` and `return #300;` are compile errors.
 80. Static initializers run before `main` in dependency order; initializers that depend on each other in a loop are a compile error that lists the loop.
 
 **Lambdas and statements**
@@ -2132,7 +2132,7 @@ The pasted notes wrote `T[start.middle.end cap]`, with dots between the slots an
 Most common types are spelled the same either way (`T[..>]`, `T[..~]`, `T[.~.]`, `u8[..~16]`). The ones that changed include `T[>.>]` (was `T[>..>]`), `T[>~>]` (was `T[>.~.>]`), `T[~]` (was `T[~.~.~]`) and the frozen `T[.]` (was `T[..]`).
 
 ### A.14 A one-bit status
-The pasted notes gave every call a one-bit side output, 0 or 1, read as a `bool`. Replaced on 2026-11-18 by a `u8` status (§7), so a failed call can also say why: "no such file" or "permission denied", which CLI tools need for their messages. The value `u8 main` returns becomes the exit status. To keep `if (failed)` working, unsigned integers became usable as conditions (§9.4). A separate `status` type with that one property was considered and found unnecessary.
+The pasted notes gave every call a one-bit side output, 0 or 1, read as a `bool`. Replaced on 2026-11-18 by a `u8` status (§7), so a failed call can also say why: "no such file" or "permission denied", which CLI tools need for their messages. The status `main` returns becomes the exit status (until 2026-11-30, the value a `u8 main` returned). To keep `if (failed)` working, unsigned integers became usable as conditions (§9.4). A separate `status` type with that one property was considered and found unnecessary.
 
 ### A.15 `final` locals and parameters
 Rejected (2026-11-25), when `final` fields were decided (§6.1). The checker already knows which locals are assigned after their initialization, and a captured one must not be (§9.3); a plain parameter is a read-only copy (§5.1). Marking a local would only document intent, and give the compiler nothing it doesn't know. So `final` goes only on fields, and on a local or a parameter the error says why.

@@ -87,24 +87,24 @@ u8 report(ParseError e, string file) {
     return 1;
 }
 
-u8 main(string[.] args) {
+void main(string[.] args) {
     Args cli = new Args("jsonfmt", "Re-indent JSON.");
     cli.option(0, "indent", "N", "spaces per level (2)");
     cli.flag('c', "compact", "everything on one line");
     cli.flag('s', "sort-keys", "sort every object's keys");
     cli.positional("file", "input file; stdin when left out");
     u8 code @stop = cli.parseOrStop(args);
-    if (stop) { return code; }
+    if (stop) { return #code; }
 
     i64 indent @badIndent = cli.getI64("indent", 2);
-    if (badIndent || indent < 0 || indent > 16) { return cli.usageError("--indent takes a number from 0 to 16"); }
+    if (badIndent || indent < 0 || indent > 16) { return #(cli.usageError("--indent takes a number from 0 to 16")); }
 
     u8[..>] text = [];
     string file = cli.get("file", "");
     u8 err = file == "" ? @stdin.readAll(text) : @File.readAll(file, text);
     if (err) {
         errprintln("jsonfmt: can't read ${file == "" ? "stdin" : file}: ${status.message(err)}");
-        return 1;
+        return #1;
     }
 
     u8[..>] strings = [];                       // strings that had escapes, decoded
@@ -116,19 +116,18 @@ u8 main(string[.] args) {
         Node[..>] tree = [];
         JsonParser p = new JsonParser(text);
         Value v @bad = p.parse(tree, strings);
-        if (bad) { return report(p.error(), file); }
+        if (bad) { return #(report(p.error(), file)); }
         writeSorted(v, w);
     } else {
         JsonReader r = new JsonReader(text);
         u8 bad = @stream(r, w, strings);
-        if (bad) { return report(r.error(), file); }
+        if (bad) { return #(report(r.error(), file)); }
     }
 
     u8 finished = @w.finish();                  // can't fail on JSON the reader or parser accepted; checked anyway
     if (finished) {
         errprintln("jsonfmt: ${status.message(finished)}");
-        return 1;
+        return #1;
     }
     println(out);
-    return 0;
 }

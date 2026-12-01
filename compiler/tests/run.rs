@@ -735,14 +735,57 @@ fn statements() {
     );
 }
 
+/// A computed status runs once, failing or not, whatever the function returns: the trail
+/// entry reads it from where it was put.
+#[test]
+fn a_computed_status_runs_once() {
+    let r = run(
+        r##"u8 n = 0;
+
+u8 bump(u8 to) {
+    n++;
+    println("bump ${n}");
+    return to;
+}
+
+void none(u8 to) {
+    return #(bump(to));
+}
+
+i64 some(u8 to) {
+    return #(bump(to)) 7;
+}
+
+void main() {
+    @_ = none(3);
+    @_ = none(0);
+    i64 v @_ = some(5);
+    v @_ = some(0);
+    return #(bump(4));
+}
+"##,
+        &[],
+    );
+    assert_eq!(r.stdout, "bump 1\nbump 2\nbump 3\nbump 4\nbump 5\n");
+    assert_eq!((r.stderr.as_str(), r.code), ("", 4));
+}
+
+/// The status `main` returns is the exit status, with no message; `return ## f();` passes
+/// on `f`'s, and falling off the end or `return;` gives 0 (DESIGN §8.6).
 #[test]
 fn main_gets_arguments_and_gives_the_exit_status() {
     let r = run(
-        "u8 main(string[.] args) { for (string a : args) { println(a); } return (u8) args.len; }\n",
+        "void main(string[.] args) { for (string a : args) { println(a); } return #((u8) args.len); }\n",
         &["one", "two"],
     );
     assert_eq!(r.stdout, "one\ntwo\n");
+    assert_eq!(r.stderr, "");
     assert_eq!(r.code, 2);
+    let prog = "void check(string[.] args) {\n    if (args.len > 1) {\n        return #status.RANGE;\n    }\n}\nvoid main(string[.] args) {\n    if (args.len == 0) {\n        return;\n    }\n    return ## check(args);\n}\n";
+    for (args, code) in [(&[][..], 0), (&["a"][..], 0), (&["a", "b"][..], 34)] {
+        let r = run(prog, args);
+        assert_eq!((r.stderr.as_str(), r.code), ("", code), "{:?}", args);
+    }
 }
 
 #[test]
@@ -1334,7 +1377,7 @@ i64 below(i64 n) {
     return (i64) ((seed >> 33) % (u64) n);
 }
 
-u8 main() {
+void main() {
     i64[.~.$] chunked = [];
     i64[..~] model = [];
     i64 next = 0;
@@ -1350,14 +1393,14 @@ u8 main() {
         } else {
             i64 i = below(model.len);
             i64 got @_ = chunked.removeAt(i);
-            if (got != model[i]) { println("wrong element at step ${step}"); return 1; }
+            if (got != model[i]) { println("wrong element at step ${step}"); return #1; }
             for (i64 k = i; k + 1 < model.len; k++) { model[k] = model[k + 1]; }
             @_ = model ->;
         }
         if (step % 1000 == 0) {
-            if (chunked.len != model.len) { println("length ${chunked.len} against ${model.len}"); return 1; }
+            if (chunked.len != model.len) { println("length ${chunked.len} against ${model.len}"); return #1; }
             for (i64 k = 0; k < model.len; k++) {
-                if (chunked[k] != model[k]) { println("mismatch at ${k}, step ${step}"); return 1; }
+                if (chunked[k] != model[k]) { println("mismatch at ${k}, step ${step}"); return #1; }
             }
             checks++;
         }
@@ -2680,7 +2723,7 @@ fn zink_cli_arguments() {
     let exe = build(
         r##"import zink.cli.*;
 
-u8 main(string[.] args) {
+void main(string[.] args) {
     Args cli = new Args("tool", "Does things to files.");
     cli.version = "1.2";
     cli.flag('v', "verbose", "say more; twice for even more");
@@ -2690,7 +2733,7 @@ u8 main(string[.] args) {
     cli.positional("mode", "what to do");
     cli.rest("files", "the files");
     u8 code @stop = cli.parseOrStop(args);
-    if (stop) { return code; }
+    if (stop) { return #code; }
     f64 scale @bad = cli.getF64("scale", 1.5);
     print("v=${cli.count("verbose")} dry=${cli.has("dry-run")} out=${cli.get("out", "-")} scale=${scale}/${bad} mode=${cli.get("mode", "?")} files:");
     ArgIterator files = cli.restValues();
@@ -3486,13 +3529,13 @@ i64 count(Iterator<string>& it) {
     return n;
 }
 
-u8 main(string[.] args) {
+void main(string[.] args) {
     Countdown c = new Countdown(4);
     println("sum ${sum(c)}");
     Args cli = new Args("t", "");
     cli.rest("files", "the files");
     u8 code @stop = cli.parseOrStop(args);
-    if (stop) { return code; }
+    if (stop) { return #code; }
     for (string f : cli.restValues()) { print("<${f}>"); }
     println("");
     ArgIterator all = cli.restValues();
@@ -6722,7 +6765,7 @@ fn hex_decode_is_all_or_nothing() {
 /// A program's own `-h` flag is its own, and help is then `--help` alone.
 #[test]
 fn a_programs_own_h_flag_wins() {
-    let text = "import zink.cli.*;\nu8 main(string[.] args) {\n    Args cli = new Args(\"du\", \"disk use\");\n    cli.flag('h', \"human\", \"sizes like 1K\");\n    u8 code @st = cli.parseOrStop(args);\n    if (st) { return code; }\n    println(\"human ${cli.has(\"human\")}\");\n    return 0;\n}\n";
+    let text = "import zink.cli.*;\nvoid main(string[.] args) {\n    Args cli = new Args(\"du\", \"disk use\");\n    cli.flag('h', \"human\", \"sizes like 1K\");\n    u8 code @st = cli.parseOrStop(args);\n    if (st) { return #code; }\n    println(\"human ${cli.has(\"human\")}\");\n}\n";
     let exe = build(text);
     let r = exec(&exe, &["-h"]);
     assert_eq!(r.stdout, "human true\n", "{}", r.stderr);

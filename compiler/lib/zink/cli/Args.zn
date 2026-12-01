@@ -195,7 +195,7 @@ public class Args {
     // END), or a usage error and the usage line (failing with INVALID), and gives the exit
     // status main should then return: 0 after --help or --version, 2 after a usage error.
     //     u8 code @stop = cli.parseOrStop(args);
-    //     if (stop) { return code; }
+    //     if (stop) { return #code; }
     public mut u8 parseOrStop(string[:] args) {
         u8 err = @parse(args);
         if (wantHelp) {
@@ -213,7 +213,7 @@ public class Args {
     }
 
     // Prints "program: message" and the usage line on stderr, and gives 2, the exit status
-    // for a usage error, so main can `return cli.usageError("...");`.
+    // for a usage error, so main can `return #(cli.usageError("..."));`.
     public u8 usageError(string message) {
         errprintln("${program}: ${message}");
         printUsage(true);

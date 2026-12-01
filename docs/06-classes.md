@@ -1304,23 +1304,22 @@ written, so it is checked; a file that was only read can be closed by a `defer`:
 ```java
 import zink.io.*;
 
-u8 main() {
+void main() {
     u8[..>] tmp = [];
     File out @cantCreate = fs.tempFile(tmp);
-    if (cantCreate) { return 1; }
+    if (cantCreate) { return #1; }
     defer @_ = fs.remove(tmp);              // runs last, however main ends
 
     @_ = out.println("first");
     @_ = out.println("second");
     u8 failed = @out.close();               // a written file's close is checked
-    if (failed) { return 1; }
+    if (failed) { return #1; }
 
     File back @cantOpen = File.open(tmp);
-    if (cantOpen) { return 1; }
+    if (cantOpen) { return #1; }
     defer @_ = back.close();                // runs before the remove
     u8[.] text @_ = back.readAll();
     print(text);
-    return 0;
 }
 ```
 

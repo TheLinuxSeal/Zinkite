@@ -787,12 +787,12 @@ bool closed(string src) {
     return open <= 0 && !inText;
 }
 
-u8 main(string[.] args) {
+void main(string[.] args) {
     Args cli = new Args("lisp", "A small Scheme-like Lisp.");
     cli.flag('i', "interactive", "print each value, and go on after an error");
     cli.positional("file", "the program; stdin when left out");
     u8 code @stop = cli.parseOrStop(args);
-    if (stop) { return code; }
+    if (stop) { return #code; }
     string file = cli.get("file", "");
     Lisp lisp = new Lisp();
 
@@ -800,18 +800,18 @@ u8 main(string[.] args) {
         u8[.] src @err = File.readAll(file);
         if (err != 0) {
             errprintln("lisp: ${file}: ${status.message(err)}");
-            return 1;
+            return #1;
         }
-        return run(lisp, src, file, cli.has("interactive")) ? 0 : 1;
+        return #(run(lisp, src, file, cli.has("interactive")) ? 0 : 1);
     }
     if (!stdin.isTerminal()) {
         u8[..>] src = [];
         u8 err = @stdin.readAll(src);
         if (err != 0) {
             errprintln("lisp: stdin: ${status.message(err)}");
-            return 1;
+            return #1;
         }
-        return run(lisp, src, "stdin", cli.has("interactive")) ? 0 : 1;
+        return #(run(lisp, src, "stdin", cli.has("interactive")) ? 0 : 1);
     }
 
     // At a terminal: a form at a time, which may take several lines.
@@ -827,5 +827,4 @@ u8 main(string[.] args) {
         }
     }
     println("");
-    return 0;
 }

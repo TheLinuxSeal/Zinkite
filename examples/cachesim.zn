@@ -73,15 +73,15 @@ root LruCache<K implements hashable> {
     }
 }
 
-u8 main(string[.] args) {
+void main(string[.] args) {
     Args cli = new Args("cachesim", "Replay a trace of keys through an LRU cache.");
     cli.option('c', "capacity", "N", "cache size in entries (1000)");
     cli.positional("trace", "one key per line; stdin when left out");
     u8 code @stop = cli.parseOrStop(args);
-    if (stop) { return code; }
+    if (stop) { return #code; }
 
     i64 capacity @badCapacity = cli.getI64("capacity", 1000);
-    if (badCapacity || capacity < 1) { return cli.usageError("--capacity takes a number from 1"); }
+    if (badCapacity || capacity < 1) { return #(cli.usageError("--capacity takes a number from 1")); }
 
     File input = stdin;
     string file = cli.get("trace", "");
@@ -89,7 +89,7 @@ u8 main(string[.] args) {
         File f @cantOpen = File.open(file);
         if (cantOpen) {
             errprintln("cachesim: can't open ${file}: ${status.message(cantOpen)}");
-            return 1;
+            return #1;
         }
         input = f;
     }
@@ -106,7 +106,7 @@ u8 main(string[.] args) {
     }
     if (why != status.END) {
         errprintln("cachesim: read error: ${status.message(why)}");
-        return 1;
+        return #1;
     }
     if (file != "") { @_ = input.close(); }
 
@@ -117,5 +117,4 @@ u8 main(string[.] args) {
     println("hits      ${cache.hits} (${rate.fixed(2)}%)");
     println("misses    ${cache.misses}");
     if (skipped > 0) { errprintln("cachesim: skipped ${skipped} lines that weren't keys"); }
-    return 0;
 }

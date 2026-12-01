@@ -91,8 +91,7 @@ fn examples(path: &Path) -> Vec<Example> {
                 }
                 let has_main = b.text.lines().any(|l| {
                     let l = l.trim_start();
-                    (l.starts_with("void main(") || l.starts_with("u8 main("))
-                        && !l.starts_with("//")
+                    l.starts_with("void main(") && !l.starts_with("//")
                 });
                 if has_main && !rest.contains(&"no-check") {
                     current = Some(Example {

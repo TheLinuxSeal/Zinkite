@@ -503,7 +503,7 @@ impl<'p, 'a> Gen<'p, 'a> {
             if !label_was.is_empty() {
                 self.fn_label = "lambda".to_string();
             }
-            self.set_at(&format!("{} != 0", t), &t, passes_on, span);
+            self.set_at(&t, &t, passes_on, span);
             self.fn_label = label_was;
             let fail = self.lambda_failed(&t);
             self.line(&format!("{};", fail));

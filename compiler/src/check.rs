@@ -674,10 +674,11 @@ impl<'p, 'a> Checker<'p, 'a> {
                 "`main` takes no parameters, or `string[.] args` (DESIGN §8.6)",
             );
         }
-        if !matches!(m.ret, Ty::Void | Ty::Unknown) && m.ret != Ty::u8() {
-            self.err(
+        if !matches!(m.ret, Ty::Void | Ty::Unknown) {
+            self.err_help(
                 m.decl.name.span,
-                "`main` returns `void`, or `u8` for the exit status (DESIGN §8.6)",
+                "`main` returns `void`: the status it returns is the exit status",
+                "write `void main`, and return the exit status as a status: `return #1;` (DESIGN §8.6)",
             );
         }
     }
@@ -1867,13 +1868,6 @@ impl<'p, 'a> Checker<'p, 'a> {
         };
         if let Some(st) = status {
             self.status_write(st, span);
-            if kind == FnKind::Main {
-                self.err_help(
-                    span,
-                    "`main` can't set a status",
-                    "return the exit status instead: `return 1;` (DESIGN §8.6)",
-                );
-            }
         }
         // `return ## e;` passes on what `@` would read from `e` (DESIGN §7.2).
         let pass = matches!(status, Some(ast::StatusWrite::Pass));
@@ -1927,6 +1921,14 @@ impl<'p, 'a> Checker<'p, 'a> {
             }
             FnKind::Method | FnKind::Main => match (value, &ret) {
                 (None, Ty::Void) => {}
+                (Some(v), Ty::Void) if kind == FnKind::Main => {
+                    self.expr(v, None);
+                    self.err_help(
+                        v.span,
+                        "`main` returns nothing, so `return` takes no value",
+                        "the exit status is the status `main` returns: `return #1;` (DESIGN §8.6)",
+                    );
+                }
                 (Some(v), Ty::Void) => {
                     self.expr(v, None);
                     self.err(

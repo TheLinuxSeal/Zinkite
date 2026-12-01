@@ -52,11 +52,11 @@ string field(string line, i64 column) {
     return "";
 }
 
-u8 main(string[.] args) {
+void main(string[.] args) {
     Options opt @badArgs = parseArgs(args);
     if (badArgs) {
         errprintln("usage: csvsort [-n] [-r] [-k column] [file]");
-        return 1;                                   // exit status 1
+        return #1;                                  // exit status 1
     }
 
     u8[..>] text = [];                              // the whole input; rows point into it
@@ -65,7 +65,7 @@ u8 main(string[.] args) {
         : @File.readAll(opt.path, text);
     if (err) {                                      // an unsigned value works as a condition
         errprintln("csvsort: can't read ${opt.path}: ${status.message(err)}");
-        return err;                                 // the reason becomes the exit status
+        return #err;                                // the reason becomes the exit status
     }
 
     Row[..>] rows = [];

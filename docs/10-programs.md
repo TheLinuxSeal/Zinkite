@@ -668,26 +668,24 @@ initialized ([The basics](02-basics.md) introduces it):
 
 | Declaration | Exit status |
 |---|---|
-| `void main()`, `void main(string[.] args)` | 0 |
-| `u8 main()`, `u8 main(string[.] args)` | what it returns, and 0 if it falls off its end |
+| `void main()`, `void main(string[.] args)` | the status it returns, as `return #2;`; 0 for `return;` or falling off its end |
 
 - **`args` holds the arguments after the program's name**: `zink run tool.zn -v x` gives
   `["-v", "x"]`. The name is `process.name()` in `zink.os`; under `zink run` it is the
   path of the cached executable.
-- **The status is a `u8`**, since Linux keeps only the low 8 bits, so `return 256;` is an
-  error rather than a success.
-- **`main` can't set a status**: `return #1;` in `main` is an error that suggests
-  `return 1;`.
+- **`main` fails as any function does**, and the operating system is the caller that reads
+  its status, quietly, as the exit status. A status is a `u8`, since Linux keeps only the
+  low 8 bits, so `return #256;` is an error rather than a success.
 - **There is no `exit`.** Only returning from `main` ends a program. A function deep in it
   fails with a status, and its callers pass it up.
 - **A failure nothing reads stops the program with exit status 1**, wherever it happens
   ([Errors and statuses](07-errors.md)).
 
 ```java
-u8 main(string[.] args) {
+void main(string[.] args) {
     if (args.len == 0) {
         errprintln("usage: greet NAME");
-        return 2;
+        return #2;
     }
     println("hello, ${args[0]}");
 }
@@ -698,7 +696,8 @@ usage: greet NAME
 ```
 
 Any other parameters or result type for `main` are errors, such as `` `main` returns
-`void`, or `u8` for the exit status (DESIGN §8.6) ``.
+`void`: the status it returns is the exit status ``, which says to write `void main` and
+return the exit status as `return #1;`.
 
 ## The `zink` command
 

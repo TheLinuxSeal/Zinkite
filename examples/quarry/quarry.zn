@@ -1546,7 +1546,7 @@ f64[..~3] numbers(string s, i64 n) {
     return out;
 }
 
-u8 main(string[.] args) {
+void main(string[.] args) {
     Args cli = new Args("quarry", "A small voxel sandbox: dig, build and wander a generated world.");
     cli.option('s', "seed", "N", "the world's seed (1)");
     cli.option('w', "world", "FILE", "read the world from FILE if it exists, and save it there on quit");
@@ -1557,16 +1557,16 @@ u8 main(string[.] args) {
     cli.option(0, "look", "YAW,PITCH", "start looking this way, in degrees");
     cli.option(0, "size", "W,H", "the window's size (1280,720)");
     u8 code @stop = cli.parseOrStop(args);
-    if (stop) { return code; }
+    if (stop) { return #code; }
     i64 seedArg @badSeed = cli.getI64("seed", 1);
     i64 frames @badFrames = cli.getI64("frames", 1);
-    if (badSeed || seedArg < 0) { return cli.usageError("--seed takes a number from 0"); }
-    if (badFrames || frames < 1) { return cli.usageError("--frames takes a number from 1"); }
+    if (badSeed || seedArg < 0) { return #(cli.usageError("--seed takes a number from 0")); }
+    if (badFrames || frames < 1) { return #(cli.usageError("--frames takes a number from 1")); }
     string worldFile = cli.get("world", "");
     string shot = cli.get("shot", "");
     f64[..~3] size @badSize = numbers(cli.get("size", "1280,720"), 2);
     if (badSize || size[0] < 64.0 || size[1] < 64.0) {
-        return cli.usageError("--size takes W,H, each at least 64");
+        return #(cli.usageError("--size takes W,H, each at least 64"));
     }
     f64 width = size[0];
     f64 height = size[1];
@@ -1581,7 +1581,7 @@ u8 main(string[.] args) {
             u8 bad = @^world.load(data, player);
             if (bad) {
                 errprintln("quarry: ${worldFile} isn't a world this program wrote (${status.message(bad)})");
-                return 1;
+                return #1;
             }
             loaded = true;
             println("read ${worldFile}");
@@ -1594,7 +1594,7 @@ u8 main(string[.] args) {
     }
     if (cli.has("at")) {
         f64[..~3] at @bad = numbers(cli.get("at", ""), 3);
-        if (bad) { return cli.usageError("--at takes X,Y,Z"); }
+        if (bad) { return #(cli.usageError("--at takes X,Y,Z")); }
         player.x = at[0];
         player.y = at[1];
         player.z = at[2];
@@ -1602,14 +1602,14 @@ u8 main(string[.] args) {
     if (cli.has("fly")) { player.flying = true; }
     if (cli.has("look")) {
         f64[..~3] look @bad = numbers(cli.get("look", ""), 2);
-        if (bad) { return cli.usageError("--look takes YAW,PITCH in degrees"); }
+        if (bad) { return #(cli.usageError("--look takes YAW,PITCH in degrees")); }
         player.yaw = look[0] * math.PI / 180.0;
         player.pitch = look[1] * math.PI / 180.0;
     }
 
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         errprintln("quarry: SDL can't start its video; with no screen, set SDL_VIDEODRIVER=offscreen");
-        return 1;
+        return #1;
     }
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
@@ -1618,12 +1618,12 @@ u8 main(string[.] args) {
     if (window == null) {
         errprintln("quarry: SDL can't open a window");
         SDL_Quit();
-        return 1;
+        return #1;
     }
     if (createContext(window) == 0) {
         errprintln("quarry: SDL can't make an OpenGL context");
         SDL_Quit();
-        return 1;
+        return #1;
     }
     SDL_GL_SetSwapInterval(1);
     glFrontFace(GL_CCW);
@@ -1792,7 +1792,7 @@ u8 main(string[.] args) {
             if (failed) {
                 errprintln("quarry: can't write ${shot}: ${status.message(failed)}");
                 SDL_Quit();
-                return 1;
+                return #1;
             }
             println("wrote ${shot}, ${view.width} x ${view.height}, at ${floorI(player.x)} ${floorI(player.y)} ${floorI(player.z)}");
             running = false;
@@ -1807,10 +1807,9 @@ u8 main(string[.] args) {
         if (failed) {
             errprintln("quarry: can't save ${worldFile}: ${status.message(failed)}");
             SDL_Quit();
-            return 1;
+            return #1;
         }
         println("saved ${worldFile}, ${out.len / 1024} KB");
     }
     SDL_Quit();
-    return 0;
 }

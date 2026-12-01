@@ -54,24 +54,24 @@ class Count { i64 value; i64 times; }
                        quantile(xs, 0.5), quantile(xs, 0.9), quantile(xs, 0.99));
 }
 
-u8 main(string[.] args) {
+void main(string[.] args) {
     Args cli = new Args("stats", "Summary statistics of numbers, one per line.");
     cli.flag('i', "integers", "read integers, and count each value");
     cli.option(0, "top", "N", "with -i, print the N most common values (10)");
     cli.positional("file", "input file; stdin when left out");
     u8 code @stop = cli.parseOrStop(args);
-    if (stop) { return code; }
+    if (stop) { return #code; }
 
     bool integers = cli.has("integers");
     i64 top @badTop = cli.getI64("top", 10);
-    if (badTop || top < 0) { return cli.usageError("--top takes a number from 0"); }
+    if (badTop || top < 0) { return #(cli.usageError("--top takes a number from 0")); }
 
     u8[..>] text = [];
     string file = cli.get("file", "");
     u8 err = file == "" ? @stdin.readAll(text) : @File.readAll(file, text);
     if (err) {
         errprintln("stats: can't read ${file == "" ? "stdin" : file}: ${status.message(err)}");
-        return 1;
+        return #1;
     }
 
     f64[..>] floats = [];
@@ -101,7 +101,7 @@ u8 main(string[.] args) {
     i64 n = integers ? ints.len : floats.len;
     if (n == 0) {
         errprintln("stats: no numbers");
-        return 1;
+        return #1;
     }
 
     Summary s = integers ? summarize(ints) : summarize(floats);
@@ -125,5 +125,4 @@ u8 main(string[.] args) {
             println("${common[i].times.pad(8)}  ${common[i].value}");
         }
     }
-    return 0;
 }
