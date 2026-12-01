@@ -868,11 +868,15 @@ item 8
 - **Its parameters are what the function passes it**, which may last only for the call:
   the lambda's own locals can keep them, and nothing outside it can.
 - **Calling a function value does what the lambdas it may be do**: a call `f(xs)` through a
-  `func(i64[..~]& => void)` counts as removing from `xs` when any lambda with one parameter
-  in the program removes from its parameter, so a reference into `xs` can't be used after
-  it. And `g(x, x)` is refused when any lambda with two parameters uses a reference into
-  its first after removing from its second
+  `func(i64[..~]& => void)` parameter counts as removing from `xs` when any lambda with one
+  parameter in the program removes from its parameter, so a reference into `xs` can't be
+  used after it. And `f(x, x)` through a parameter is refused when any lambda with two
+  parameters uses a reference into its first after removing from its second
   ([Memory and references](05-memory.md#summaries-instead-of-annotations)).
+- **A local that starts as a lambda and is only ever called runs that lambda**, so only
+  that lambda counts for calls through it, and no other call counts it. A local that is
+  assigned again, passed to a function, or referred to by a `func&` may hold any lambda
+  with as many parameters.
 - **Not yet**: a lambda that captures, passed to a constructor or to a method called through
   an interface. The C backend says so; a lambda that captures nothing works there
   ([What isn't there yet](15-not-yet.md)).

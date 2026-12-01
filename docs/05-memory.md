@@ -555,7 +555,7 @@ would accept more programs, and is an open question
   path and a literal on another is rooted at both.
 - **A call through an interface** uses the union of the summaries of every method that
   implements it, and a call through a function value the union over every lambda with as
-  many parameters. The whole program is visible, so both are known.
+  many parameters that it may run. The whole program is visible, so both are known.
 - **A function is compiled once** per array layout and generic instance, never once per
   root: summaries are only for checking.
 
@@ -586,9 +586,11 @@ help: pass separate storage, or have `refill` bind the reference again after the
 
 - **`this` and statics count as parameters**: `b.merge(b)` is refused when `merge` uses a
   reference into its object after removing from its argument.
-- **A call through a function value** is checked against every lambda with as many
-  parameters, since any of them may be the one it runs: `g(x, x)` is refused when one of
-  them would use a reference into its first parameter after removing from its second.
+- **A call through a function value** is checked against every lambda that may be the one
+  it runs. Through a parameter or a field, that's any lambda with as many parameters:
+  `f(x, x)` is refused when one of them would use a reference into its first parameter
+  after removing from its second. A local initialized with a lambda and only ever called,
+  as `g` in `g(x, x)`, runs that lambda alone, so only that lambda is checked.
 - **A function that uses the reference only before the change**, or one that only grows an
   array while reading a slice of it, as `appendAll(xs, xs)` would, takes the same array
   twice.
@@ -839,7 +841,7 @@ example.zn:15:14: error: `->` removes from what `stack` refers to while `top` ma
 - `remove` and `clear` on a `hashmap`, whose entries never move on insert, so `put` and
   `getOrAdd` end nothing;
 - calling a function whose summary says it does any of these to an argument, or a
-  function value when any lambda with as many parameters does.
+  function value when a lambda it may run does.
 
 A deferred statement runs at the end of its block, the last one first, and also when a
 `break` or `continue` leaves the block, so a reference it uses is live until then.

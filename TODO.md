@@ -35,8 +35,14 @@ pages, and `#max_memory_mb` isn't enforced (docs/15-not-yet.md).
   reference into X after removing from Y", and a call where X and Y share a root is an
   error (REFERENCES §4.2); a receiver given to a free function in method syntax is one of
   its arguments' uses. Calls through function values are checked against every lambda
-  with as many parameters (§4.3), so one lambda's pairs can refuse a call meant for
-  another; following which lambda a local `func` holds would tell them apart.
+  with as many parameters (§4.3), except through a local initialized with a lambda and
+  only ever called, which runs that lambda alone (2026-11-30).
+- [x] Found with that (2026-11-30): a `func&` wasn't a reference to the variable it was
+  bound to, so `h = g` with `g` in an inner block, or `return new Box(g)` with a `func&`
+  field, left it dangling (`convert` treated a `func` as never a value). And a call given a
+  lambda counted the lambda's own locals among the call's uses, as if used after it, so
+  `apply(lambda, x, x)` was refused for a lambda that is done with `r = a[0]` before it
+  clears `b`.
 
 ## Checker: rule R (removals and moves)
 

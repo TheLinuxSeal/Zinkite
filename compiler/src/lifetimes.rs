@@ -201,6 +201,9 @@ struct CallR {
     /// A call through a function value, with this many arguments: it may run any lambda
     /// that takes as many (REFERENCES §4.3).
     value: Option<usize>,
+    /// For a call through a local that holds one lambda and is only ever called: that
+    /// lambda, by its index in `Analysis::lambdas`, which is all it can run.
+    lambda: Option<usize>,
 }
 
 // ---------------------------------------------------------------- the flow form
@@ -425,12 +428,27 @@ struct Analysis<'p, 'a> {
     holds_memo: std::cell::RefCell<HashMap<(ClassId, String), bool>>,
     /// Functions whose analysis didn't settle (`too_complex`).
     gave_up: std::cell::RefCell<BTreeSet<(usize, u32, u32)>>,
-    /// Each lambda that isn't passed straight to a built-in: the function it is in, and
-    /// the locals that are its parameters, in order.
-    lambdas: std::cell::RefCell<Vec<(FnId, Vec<u32>)>>,
+    /// Each lambda that isn't passed straight to a built-in.
+    lambdas: std::cell::RefCell<Vec<LambdaFn>>,
+    /// What each of those lambdas does to its parameters, as the formals of a function
+    /// with as many: the removals, moves and growth they see, and its `uses_after`.
+    lambda_sums: Vec<Summary>,
     /// What a call through a function value with this many arguments may do: the union
-    /// of what each such lambda does to its parameters.
+    /// of `lambda_sums` over the lambdas with as many parameters that it may run.
     value_sums: HashMap<usize, Summary>,
+    /// How many times each local is named, by the span of its declared name.
+    name_uses: HashMap<(u32, u32), usize>,
+}
+
+/// A lambda that isn't passed straight to a built-in, which a call through a function
+/// value may run (REFERENCES §4.3).
+struct LambdaFn {
+    /// The function it is in.
+    fid: FnId,
+    /// The locals that are its parameters, in order.
+    params: Vec<u32>,
+    /// The value of a local that is only ever called: no other call can run it.
+    own: bool,
 }
 
 impl<'p, 'a> Analysis<'p, 'a> {
@@ -461,7 +479,14 @@ impl<'p, 'a> Analysis<'p, 'a> {
             holds_memo: Default::default(),
             gave_up: Default::default(),
             lambdas: Default::default(),
+            lambda_sums: Vec::new(),
             value_sums: HashMap::new(),
+            name_uses: facts.names.values().fold(HashMap::new(), |mut m, n| {
+                if let NameRes::Local(d) = n {
+                    *m.entry(*d).or_default() += 1;
+                }
+                m
+            }),
         }
     }
 
@@ -1183,9 +1208,7 @@ impl<'p, 'a> Analysis<'p, 'a> {
                     );
                 }
                 Ev::Call(c) => {
-                    if let Some(n) = c.call.value
-                        && let Some(sm) = self.value_sums.get(&n)
-                    {
+                    if let Some(sm) = self.value_sum(&c.call) {
                         for (from, to) in [
                             (&sm.removes, &mut s.removes),
                             (&sm.moves, &mut s.moves),
@@ -1277,8 +1300,9 @@ impl<'p, 'a> Analysis<'p, 'a> {
                 }
                 all_rs.push(rs);
             }
-            let vs = self.value_summaries(&all_rs);
-            if vs != self.value_sums {
+            let (ls, vs) = self.value_summaries(&all_rs);
+            if ls != self.lambda_sums || vs != self.value_sums {
+                self.lambda_sums = ls;
                 self.value_sums = vs;
                 changed = true;
             }
@@ -1301,7 +1325,7 @@ impl<'p, 'a> Analysis<'p, 'a> {
                 break;
             }
             let mut changed = false;
-            let mut by_arity: HashMap<usize, Pairs> = HashMap::new();
+            let mut by_lambda: HashMap<usize, Pairs> = HashMap::new();
             for (i, rs) in all_rs.iter().enumerate() {
                 let f = &self.funcs[i];
                 let mut ctx = LiveCtx::default();
@@ -1321,10 +1345,24 @@ impl<'p, 'a> Analysis<'p, 'a> {
                     ctx.pairs.into_iter().partition(|(u, t, _)| {
                         !matches!(u.var, Var::Arg(_)) && !matches!(t.var, Var::Arg(_))
                     });
-                self.lambda_pairs(i, &lambdas, &mut by_arity);
+                self.lambda_pairs(i, &lambdas, &mut by_lambda);
                 if own != self.summaries[i].uses_after {
                     self.summaries[i].uses_after = own;
                     changed = true;
+                }
+            }
+            for (k, sm) in self.lambda_sums.iter_mut().enumerate() {
+                let pairs = by_lambda.remove(&k).unwrap_or_default();
+                if sm.uses_after != pairs {
+                    sm.uses_after = pairs;
+                    changed = true;
+                }
+            }
+            let mut by_arity: HashMap<usize, Pairs> = HashMap::new();
+            for (lf, sm) in self.lambdas.borrow().iter().zip(&self.lambda_sums) {
+                if !lf.own {
+                    let to = by_arity.entry(lf.params.len()).or_default();
+                    to.extend(sm.uses_after.iter().copied());
                 }
             }
             for (n, pairs) in by_arity {
@@ -1341,25 +1379,38 @@ impl<'p, 'a> Analysis<'p, 'a> {
     }
 
     /// The summaries a call may run: its callees', and for a call through a function
-    /// value, what any lambda with as many parameters does.
+    /// value, what its lambda does (`value_sum`).
     fn sums<'s>(&'s self, c: &CallR) -> Vec<&'s Summary> {
         let mut v: Vec<&Summary> = c.callees.iter().map(|&g| &self.summaries[g]).collect();
-        if let Some(n) = c.value
-            && let Some(s) = self.value_sums.get(&n)
-        {
-            v.push(s);
-        }
+        v.extend(self.value_sum(c));
         v
+    }
+
+    /// What a call through a function value may do: for a local that holds one lambda and
+    /// is only ever called, that lambda's summary; otherwise the union over the lambdas
+    /// with as many parameters that such a call may run.
+    fn value_sum(&self, c: &CallR) -> Option<&Summary> {
+        match (c.lambda, c.value) {
+            (Some(k), _) => self.lambda_sums.get(k),
+            (None, Some(n)) => self.value_sums.get(&n),
+            (None, None) => None,
+        }
     }
 
     /// What calls through function values may do: for each lambda not passed straight to a
     /// built-in, the removals, moves and growth its parameters' storage may see, as the
-    /// formals of a function with as many parameters (REFERENCES §4.3).
-    fn value_summaries(&self, all_rs: &[HashMap<Var, Roots>]) -> HashMap<usize, Summary> {
-        let mut out: HashMap<usize, Summary> = HashMap::new();
-        for (fid, locals) in self.lambdas.borrow().iter() {
-            let (f, rs) = (&self.funcs[*fid], &all_rs[*fid]);
-            let s = out.entry(locals.len()).or_default();
+    /// formals of a function with as many parameters (REFERENCES §4.3); and their union
+    /// for each number of parameters, over the lambdas that aren't a local's own.
+    fn value_summaries(
+        &self,
+        all_rs: &[HashMap<Var, Roots>],
+    ) -> (Vec<Summary>, HashMap<usize, Summary>) {
+        let lambdas = self.lambdas.borrow();
+        let mut each = Vec::with_capacity(lambdas.len());
+        for lf in lambdas.iter() {
+            let (f, rs) = (&self.funcs[lf.fid], &all_rs[lf.fid]);
+            let locals = &lf.params;
+            let mut s = Summary::default();
             let mut note = |roots: Roots, which: usize| {
                 for r in roots {
                     if let Var::Arg(l) = r.var
@@ -1401,8 +1452,20 @@ impl<'p, 'a> Analysis<'p, 'a> {
                     _ => {}
                 }
             }
+            each.push(s);
         }
-        out
+        let mut by_arity: HashMap<usize, Summary> = HashMap::new();
+        for (lf, s) in lambdas.iter().zip(&each) {
+            if lf.own {
+                continue;
+            }
+            let to = by_arity.entry(lf.params.len()).or_default();
+            to.removes.extend(s.removes.iter().copied());
+            to.moves.extend(s.moves.iter().copied());
+            to.rearranges.extend(s.rearranges.iter().copied());
+            to.grows.extend(s.grows.iter().copied());
+        }
+        (each, by_arity)
     }
 
     // ------------------------------------------------------------ reporting
@@ -2284,9 +2347,7 @@ impl<'p, 'a> Analysis<'p, 'a> {
             .iter()
             .map(|&g| (&self.summaries[g].uses_after, Some(g)))
             .collect();
-        if let Some(n) = call.value
-            && let Some(sm) = self.value_sums.get(&n)
-        {
+        if let Some(sm) = self.value_sum(call) {
             sources.push((&sm.uses_after, None));
         }
         for (pairs, g) in sources {
@@ -2347,8 +2408,13 @@ impl<'p, 'a> Analysis<'p, 'a> {
                                 }
                                 _ => "an argument".into(),
                             };
+                            let runs = if call.lambda.is_some() {
+                                "runs"
+                            } else {
+                                "may run"
+                            };
                             (
-                                format!("`{}(...)` may run a lambda that {} {} while it still uses what {} refers to, and in this call both are in {}", name, verb, nth(t), nth(u), here),
+                                format!("`{}(...)` {} a lambda that {} {} while it still uses what {} refers to, and in this call both are in {}", name, runs, verb, nth(t), nth(u), here),
                                 "pass separate storage, or have the lambda bind the reference again after the change (REFERENCES §4.3)".into(),
                             )
                         }
@@ -2367,18 +2433,19 @@ impl<'p, 'a> Analysis<'p, 'a> {
 
     /// The pairs in function `fid` that are about one lambda's parameters, as the formals
     /// of a call through a function value with as many arguments (REFERENCES §4.3): two
-    /// parameters of the same lambda, or one and a static.
+    /// parameters of the same lambda, or one and a static. By lambda, as indexes of
+    /// `lambdas`.
     fn lambda_pairs(&self, fid: FnId, pairs: &Pairs, out: &mut HashMap<usize, Pairs>) {
         let lambdas = self.lambdas.borrow();
         let owner = |l: u32| {
             lambdas
                 .iter()
-                .position(|(g, ls)| *g == fid && ls.contains(&l))
+                .position(|lf| lf.fid == fid && lf.params.contains(&l))
         };
         for (u, t, kind) in pairs {
             let side = |r: &Root| match r.var {
                 Var::Arg(l) => owner(l).map(|k| {
-                    let pos = lambdas[k].1.iter().position(|x| *x == l).unwrap_or(0);
+                    let pos = lambdas[k].params.iter().position(|x| *x == l).unwrap_or(0);
                     (
                         Some(k),
                         Root {
@@ -2399,9 +2466,7 @@ impl<'p, 'a> Analysis<'p, 'a> {
                 (Some(a), None) | (None, Some(a)) => a,
                 _ => continue,
             };
-            out.entry(lambdas[k].1.len())
-                .or_default()
-                .insert((fu, ft, *kind));
+            out.entry(k).or_default().insert((fu, ft, *kind));
         }
     }
 
@@ -2900,6 +2965,12 @@ struct Builder<'x, 'p, 'a> {
     /// The expression about to be walked is a lambda passed straight to a built-in,
     /// which may return a temporary: the built-in's result is rooted at it.
     lambda_to_builtin: bool,
+    /// The locals named only to call through them, by the span of the declared name.
+    only_called: HashSet<(u32, u32)>,
+    /// Each lambda in `Analysis::lambdas` from this function, by its span.
+    lambda_index: HashMap<(u32, u32), usize>,
+    /// The lambda each local in `only_called` holds, which is all a call through it runs.
+    func_lambda: HashMap<u32, usize>,
 }
 
 impl<'x, 'p, 'a> Builder<'x, 'p, 'a> {
@@ -2930,6 +3001,9 @@ impl<'x, 'p, 'a> Builder<'x, 'p, 'a> {
             lambda_rets: Vec::new(),
             lambda_res: HashMap::new(),
             lambda_to_builtin: false,
+            only_called: HashSet::new(),
+            lambda_index: HashMap::new(),
+            func_lambda: HashMap::new(),
         }
     }
 
@@ -2961,9 +3035,37 @@ impl<'x, 'p, 'a> Builder<'x, 'p, 'a> {
                 });
             }
         }
+        self.only_called = self.only_called(body);
         self.block(body);
         let nodes = self.out.pop().unwrap_or_default();
         (self.locals, nodes)
+    }
+
+    /// The locals in `body` named only as what a call goes through, as `g` in `g(x)`: one
+    /// that holds a lambda from its declaration then runs that lambda alone, and no other
+    /// call can run it (REFERENCES §4.3).
+    fn only_called(&self, body: &ast::Block) -> HashSet<(u32, u32)> {
+        let facts = self.an.facts;
+        let mut calls: HashMap<(u32, u32), usize> = HashMap::new();
+        for st in &body.stmts {
+            visit_stmt(st, &mut |e| {
+                if let E::Call { callee, .. } = &e.kind
+                    && let E::Ident(_) = &callee.kind
+                    && facts
+                        .calls
+                        .get(&key(e.span))
+                        .is_some_and(|f| matches!(f.origin, Origin::Value))
+                    && let Some(NameRes::Local(d)) = facts.names.get(&key(callee.span))
+                {
+                    *calls.entry(*d).or_default() += 1;
+                }
+            });
+        }
+        calls
+            .into_iter()
+            .filter(|(d, n)| self.an.name_uses.get(d) == Some(n))
+            .map(|(d, _)| d)
+            .collect()
     }
 
     /// The static initializers of class `c`, each a store into its static.
@@ -3083,8 +3185,8 @@ impl<'x, 'p, 'a> Builder<'x, 'p, 'a> {
         if !self.an.holds_refs(to) {
             return R::Empty;
         }
-        let from_value =
-            !Analysis::refish(from) && !matches!(from, Ty::Null | Ty::Unknown | Ty::Func(..));
+        // A `func` is a value too: a `func&` refers to the variable that holds one.
+        let from_value = !Analysis::refish(from) && !matches!(from, Ty::Null | Ty::Unknown);
         if Analysis::refish(to) && from_value {
             let cell = v
                 .cell
@@ -3218,6 +3320,7 @@ impl<'x, 'p, 'a> Builder<'x, 'p, 'a> {
             args: Vec::new(),
             into: None,
             value: None,
+            lambda: None,
         });
         let in_scope = self.resizable_in_scope();
         self.ev(Ev::Call(CallEv {
@@ -3299,6 +3402,16 @@ impl<'x, 'p, 'a> Builder<'x, 'p, 'a> {
                             let from = self.ty(init);
                             let var = self.declare(&v.name);
                             let to = self.var_ty(var);
+                            // A local only ever called runs the lambda it starts with.
+                            if self.only_called.contains(&key(v.name.span))
+                                && !Analysis::refish(&to)
+                                && let Some(l) = lambda_of(init)
+                                && let Some(&k) = self.lambda_index.get(&key(l.span))
+                                && let Var::Local(x) = var
+                            {
+                                self.func_lambda.insert(x, k);
+                                self.an.lambdas.borrow_mut()[k].own = true;
+                            }
                             let src = self.convert(&val, &from, &to, init.span);
                             self.ev(Ev::Store {
                                 dst: R::root(var),
@@ -3821,6 +3934,7 @@ impl<'x, 'p, 'a> Builder<'x, 'p, 'a> {
                 self.lambda_depth += 1;
                 self.push_scope();
                 let scope = self.scopes.last().copied().unwrap_or(0);
+                let first_local = self.locals.len() as u32;
                 self.lambda_rets.push((ret.clone(), R::Empty));
                 let mut res = R::Empty;
                 let mut param_locals = Vec::new();
@@ -3889,6 +4003,11 @@ impl<'x, 'p, 'a> Builder<'x, 'p, 'a> {
                 self.lambda_res.insert(key(e.span), res);
                 self.pop_scope();
                 self.lambda_depth -= 1;
+                // A call the lambda is an argument of uses what it captures, while it runs
+                // the lambda, but not the lambda's own parameters and locals.
+                for c in &mut self.collect {
+                    c.retain(|v| !matches!(v, Var::Local(l) if *l >= first_local));
+                }
                 match elems {
                     // A built-in calls it once for each element, or not at all, while it
                     // works through them, as a for-each does.
@@ -3902,10 +4021,13 @@ impl<'x, 'p, 'a> Builder<'x, 'p, 'a> {
                     }))),
                     None => {
                         if !to_builtin {
-                            self.an
-                                .lambdas
-                                .borrow_mut()
-                                .push((self.fn_id, param_locals));
+                            let mut lambdas = self.an.lambdas.borrow_mut();
+                            self.lambda_index.insert(key(e.span), lambdas.len());
+                            lambdas.push(LambdaFn {
+                                fid: self.fn_id,
+                                params: param_locals,
+                                own: false,
+                            });
                         }
                         self.emit(Node::Block {
                             body: nodes,
@@ -4393,6 +4515,8 @@ impl<'x, 'p, 'a> Builder<'x, 'p, 'a> {
     fn call(&mut self, e: &Expr, callee: &Expr, args: &[ast::Arg]) -> Val {
         let fact = self.an.facts.calls.get(&key(e.span));
         let mut recv_held = None;
+        // The lambda a local only ever called holds.
+        let mut lambda = None;
         let (recv, recv_ty): (Option<R>, Ty) = match &callee.kind {
             E::Member { expr: base, .. } => {
                 let bt = self.ty(base);
@@ -4428,6 +4552,9 @@ impl<'x, 'p, 'a> Builder<'x, 'p, 'a> {
             E::Ident(_) => {
                 if let Some(v) = self.name_var(callee.span) {
                     self.ev(Ev::Use(v));
+                    if let Var::Local(x) = v {
+                        lambda = self.func_lambda.get(&x).copied();
+                    }
                 }
                 let implicit_this = matches!(fact, Some(CallFact { origin: Origin::Method(c, i), .. }) if !self.an.prog.classes[*c].methods[*i].is_static && self.an.prog.classes[*c].kind != ClassKind::Script);
                 (
@@ -4477,6 +4604,7 @@ impl<'x, 'p, 'a> Builder<'x, 'p, 'a> {
                     args: arg_rs,
                     into: None,
                     value: Some(args.len()),
+                    lambda,
                 });
                 let in_scope = self.resizable_in_scope();
                 self.ev(Ev::Call(CallEv {
@@ -4645,6 +4773,7 @@ impl<'x, 'p, 'a> Builder<'x, 'p, 'a> {
             args: arg_rs,
             into,
             value: None,
+            lambda: None,
         });
         let in_scope = self.resizable_in_scope();
         self.ev(Ev::Call(CallEv {

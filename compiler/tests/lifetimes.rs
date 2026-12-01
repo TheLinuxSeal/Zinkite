@@ -1407,7 +1407,8 @@ fn calls_that_alias_what_a_function_keeps_apart() {
 
 /// Item 1, through function values: a call may run any lambda with as many parameters,
 /// so one that uses a reference into one parameter after removing from another makes a
-/// call passing them the same storage an error (REFERENCES §4.3).
+/// call passing them the same storage an error (REFERENCES §4.3). Through a local that is
+/// only ever called, it runs the lambda the local starts with.
 #[test]
 fn calls_through_function_values_that_alias() {
     let lam =
@@ -1420,7 +1421,7 @@ fn calls_through_function_values_that_alias() {
                 lam
             ),
         ),
-        "`g(...)` may run a lambda that removes from its argument 2 while it still uses what its argument 1 refers to, and in this call both are in `x`",
+        "`g(...)` runs a lambda that removes from its argument 2 while it still uses what its argument 1 refers to, and in this call both are in `x`",
     );
     let apply =
         "void apply(func(i64[..~]&, i64[..~]& => void) f, i64[..~]& p, i64[..~]& q) { f(p, q); }";
@@ -1436,9 +1437,114 @@ fn calls_through_function_values_that_alias() {
         ),
     ));
     rejects(
-        &format!(
-            "i64[..~] arr = [];\nvoid main() {{\n    arr +> 5;\n    func(i64[..~]& => void) g = (i64[..~]& a) => {{ i64& r = a[0]; arr.clear(); arr +> 777; println(\"${{r}}\"); }};\n    g(arr);\n}}\n"
-        ),
-        "may run a lambda that removes from the static `arr` while it still uses what its argument 1 refers to",
+        "i64[..~] arr = [];\nvoid main() {\n    arr +> 5;\n    func(i64[..~]& => void) g = (i64[..~]& a) => { i64& r = a[0]; arr.clear(); arr +> 777; println(\"${r}\"); };\n    g(arr);\n}\n",
+        "`g(...)` runs a lambda that removes from the static `arr` while it still uses what its argument 1 refers to",
     );
+}
+
+/// A local initialized with a lambda and named only to call through it runs that lambda
+/// alone, and no other call through a function value can run it (REFERENCES §4.3).
+#[test]
+fn a_local_only_called_runs_its_own_lambda() {
+    let apply =
+        "void apply(func(i64[..~]&, i64[..~]& => void) f, i64[..~]& p, i64[..~]& q) { f(p, q); }";
+    // Uses a reference into its first parameter after clearing its second.
+    let bad =
+        "(i64[..~]& a, i64[..~]& b) => { i64& r = a[0]; b.clear(); b +> 777; println(\"${r}\"); }";
+    // Done with it before.
+    let fine = "(i64[..~]& a, i64[..~]& b) => { i64& r = a[0]; println(\"${r}\"); b.clear(); }";
+    let ty = "func(i64[..~]&, i64[..~]& => void)";
+    // `g` holds the harmless one, whatever `apply` is given.
+    ok(&main_with(
+        apply,
+        &format!(
+            "i64[..~] x = [5];\ni64[..~] y = [6];\napply({bad}, x, y);\n{ty} g = {fine};\ng(x, x);"
+        ),
+    ));
+    // And what `g` holds isn't what `apply` may be given.
+    ok(&main_with(
+        apply,
+        &format!(
+            "i64[..~] x = [5];\ni64[..~] y = [6];\napply({fine}, x, x);\n{ty} g = {bad};\ng(x, y);"
+        ),
+    ));
+    // A local assigned again may hold either.
+    rejects(
+        &main_with(
+            "",
+            &format!(
+                "i64[..~] x = [5];\ni64[..~] y = [6];\n{ty} g = {fine};\ng(x, x);\ng = {bad};\ng(x, y);"
+            ),
+        ),
+        "`g(...)` may run a lambda that removes from its argument 2",
+    );
+    // Passed on, its lambda is one a call through a parameter may run.
+    rejects(
+        &main_with(
+            apply,
+            &format!("i64[..~] x = [5];\n{ty} g = {bad};\napply(g, x, x);"),
+        ),
+        "`apply(...)` removes from `q` while it still uses a reference into `p`",
+    );
+    // A reference to it can change what it holds.
+    rejects(
+        &main_with(
+            "",
+            &format!(
+                "i64[..~] x = [5];\ni64[..~] y = [6];\n{ty} g = {fine};\n{ty}& h = g;\nh = {bad};\ng(x, x);\nh(x, y);"
+            ),
+        ),
+        "`g(...)` may run a lambda that removes from its argument 2",
+    );
+    // Removals: one that only reads its argument leaves references into it alone, though
+    // another lambda with one parameter clears its own.
+    let each = "void each(func(i64[..~]& => void) f, i64[..~]& a) { f(a); }";
+    ok(&main_with(
+        each,
+        "i64[..~] x = [5, 6];\neach((i64[..~]& a) => { a.clear(); }, x);\nx +> 7;\nfunc(i64[..~]& => void) show = (i64[..~]& a) => { println(\"${a.len}\"); };\ni64& r = x[0];\nshow(x);\nprintln(\"${r}\");",
+    ));
+    rejects(
+        &main_with(
+            "",
+            "i64[..~] x = [5, 6];\nfunc(i64[..~]& => void) wipe = (i64[..~]& a) => { a.clear(); };\ni64& r = x[0];\nwipe(x);\nprintln(\"${r}\");",
+        ),
+        "`wipe(...)`",
+    );
+}
+
+/// What a lambda passed to a call declares is its own: the call doesn't use it after
+/// what it removes, as it does what the lambda captures.
+#[test]
+fn a_lambdas_own_locals_are_not_its_calls_uses() {
+    ok(&main_with(
+        "void apply(func(i64[..~]&, i64[..~]& => void) f, i64[..~]& p, i64[..~]& q) { f(p, q); }",
+        "i64[..~] x = [5];\napply((i64[..~]& a, i64[..~]& b) => { i64& r = a[0]; println(\"${r}\"); b.clear(); }, x, x);",
+    ));
+    rejects(
+        &main_with(
+            "void run(func(i64[..~]& => void) f, i64[..~]& a) { f(a); }",
+            "i64[..~] x = [5];\ni64& r = x[0];\nrun((i64[..~]& a) => { a.clear(); println(\"${r}\"); }, x);",
+        ),
+        "`r`",
+    );
+}
+
+/// A `func&` refers to the variable holding the function, which must outlive it.
+#[test]
+fn references_to_function_variables_must_not_outlive_them() {
+    rejects(
+        &main_with(
+            "",
+            "func(i64 => i64)& h;\nif (true) {\n    func(i64 => i64) g = (i64 a) => a + 1;\n    h = g;\n} else {\n    func(i64 => i64) k = (i64 a) => a + 2;\n    h = k;\n}\nprintln(\"${h(1)}\");",
+        ),
+        "a reference into `g` can't be stored in `h`: `g` is in an inner block, so it is released first",
+    );
+    rejects(
+        "class Box {\n    func(i64 => i64)& f;\n    new(func(i64 => i64)& f) { this.f = f; }\n}\nBox make() {\n    func(i64 => i64) g = (i64 a) => a + 1;\n    return new Box(g);\n}\nvoid main() {\n    Box b = make();\n    println(\"${b.f(1)}\");\n}\n",
+        "this returns a reference into `g`, which is released when the function returns",
+    );
+    ok(&main_with(
+        "void bump(func(i64 => i64)& f) { f = (i64 a) => a + 2; }",
+        "func(i64 => i64) g = (i64 a) => a + 1;\nfunc(i64 => i64)& h = g;\nbump(h);\nprintln(\"${g(1)}\");",
+    ));
 }
