@@ -753,8 +753,9 @@ void main() {
 [File1, file1, file2, file10]
 ```
 
-- **Not yet:** `equalsIgnoreCase(other)`, which compares ASCII letters without case,
-  type-checks but has no code generated. Compare two `toLower()` copies instead.
+- **`equalsIgnoreCase(other)` compares ASCII letters without case**:
+  `"Hello".equalsIgnoreCase("hELLO")` is true. Other bytes must be equal, so `é` and `É`
+  differ, as `toLower()` leaves them.
 - **`min(a, b)` and `max(a, b)` take strings**, in text order: `min("pear", "apple")` is
   `apple`.
 
@@ -808,37 +809,35 @@ Text methods take their receiver as a `string`, so they work on literals, views 
 `u8` array that converts to one. Results that are parts of the text are views into it, and
 copy nothing; results that are new text are a `u8[.]`, built where the caller keeps it.
 
-| Method | Result | Fails with | Today |
-|---|---|---|---|
-| `s.find(needle)` | `i64`, the first index | `MISSING` | yes |
-| `s.find(needle, start)` | `i64`, the first index from `start` | `MISSING`; `INVALID` for a start outside `0..s.len` | yes |
-| `s.rfind(needle)` | `i64`, the last index | `MISSING` | yes |
-| `s.findAny(bytes)` | `i64`, the first byte that is one of `bytes` | `MISSING` | not yet |
-| `s.contains(needle)` | `bool` | | yes |
-| `s.startsWith(prefix)`, `s.endsWith(suffix)` | `bool` | | yes |
-| `s.count(needle)` | `i64`, non-overlapping occurrences | | yes |
-| `s.split(sep)` | `string[..>]` of views | | yes |
-| `s.splitBy(sep)` | an iterator of views | | yes |
-| `s.lines()` | an iterator of views | | yes |
-| `s.words()` | an iterator of views | | yes |
-| `s.splitFirst(sep)`, `s.splitLast(sep)` | `(string, string)` | | yes |
-| `parts.join(sep)` | `u8[.]` | | not yet |
-| `s.trim()`, `s.trimStart()`, `s.trimEnd()` | `string`, a view | | yes |
-| `s.trimPrefix(p)`, `s.trimSuffix(p)` | `string`, a view | | yes |
-| `s.compareTo(o)`, `s.compareNatural(o)` | `i32` | | yes |
-| `s.equalsIgnoreCase(o)` | `bool` | | not yet |
-| `s.toUpper()`, `s.toLower()` | `u8[.]` | | yes |
-| `s.repeat(n)` | `u8[.]` | `INVALID` for a negative `n` | yes |
-| `s.replaceAll(from, to)`, `s.replaceFirst(from, to)` | `u8[.]` | | not yet |
-| `s.pad(w)`, `s.padEnd(w)` | `u8[.]` | | not yet |
-| `s.codePoints()` | an iterator of `u32` | | yes |
-| `s.isValidUtf8()` | `bool` | | yes |
-| `s.codePointCount()` | `i64` | | not yet |
-| `s.hex()` | `u8[.]`, the bytes in hex | | yes |
+| Method | Result | Fails with |
+|---|---|---|
+| `s.find(needle)` | `i64`, the first index | `MISSING` |
+| `s.find(needle, start)` | `i64`, the first index from `start` | `MISSING`; `INVALID` for a start outside `0..s.len` |
+| `s.rfind(needle)` | `i64`, the last index | `MISSING` |
+| `s.findAny(bytes)` | `i64`, the first byte that is one of `bytes` | `MISSING` |
+| `s.contains(needle)` | `bool` | |
+| `s.startsWith(prefix)`, `s.endsWith(suffix)` | `bool` | |
+| `s.count(needle)` | `i64`, non-overlapping occurrences | |
+| `s.split(sep)` | `string[..>]` of views | |
+| `s.splitBy(sep)` | an iterator of views | |
+| `s.lines()` | an iterator of views | |
+| `s.words()` | an iterator of views | |
+| `s.splitFirst(sep)`, `s.splitLast(sep)` | `(string, string)` | |
+| `parts.join(sep)` | `u8[.]` | |
+| `s.trim()`, `s.trimStart()`, `s.trimEnd()` | `string`, a view | |
+| `s.trimPrefix(p)`, `s.trimSuffix(p)` | `string`, a view | |
+| `s.compareTo(o)`, `s.compareNatural(o)` | `i32` | |
+| `s.equalsIgnoreCase(o)` | `bool` | |
+| `s.toUpper()`, `s.toLower()` | `u8[.]` | |
+| `s.repeat(n)` | `u8[.]` | `INVALID` for a negative `n` |
+| `s.replaceAll(from, to)`, `s.replaceFirst(from, to)` | `u8[.]` | `INVALID` for an empty `from` |
+| `s.pad(w)`, `s.padEnd(w)` | `u8[.]` | |
+| `s.codePoints()` | an iterator of `u32` | |
+| `s.isValidUtf8()` | `bool` | |
+| `s.codePointCount()` | `i64` | |
+| `s.hex()` | `u8[.]`, the bytes in hex | |
 
-"Not yet" methods type-check, and `zink run` then says `the C backend doesn't support ...
-yet`. They are listed in [What isn't there yet](15-not-yet.md). The full signatures are in
-[STDLIB §3](../STDLIB.md#3-text-v1-in-zinklang).
+The full signatures are in [STDLIB §3](../STDLIB.md#3-text-v1-in-zinklang).
 
 ### Searching
 
@@ -854,6 +853,9 @@ void main() {
     println("${x} ${status.name(missing)} ${y} ${status.name(bad)}");
     println("${s.contains(",,")} ${s.startsWith("a,")} ${s.endsWith(",c")}");
     println("${s.count(",")} ${"aaaa".count("aa")} ${"banana".count("ana")}");
+    i64 sep @_ = "key=v;w".findAny(";=");
+    i64 none @gone = s.findAny("xyz");
+    println("${sep} ${status.name(gone)}");
 }
 ```
 
@@ -862,6 +864,7 @@ void main() {
 0 MISSING 0 INVALID
 true true true
 3 2 1
+3 MISSING
 ```
 
 - **Needles are strings.** A character literal is an integer, so `s.find(',')` is an error,
@@ -871,6 +874,8 @@ true true true
 - **`find(needle, start)` takes a start from 0 to `s.len`.** `"abc".find("c", 3)` fails with
   `MISSING`; a start below 0 or past the end fails with `INVALID`.
 - **The empty needle** is found at 0, and `count("")` gives `s.len + 1`.
+- **`findAny(bytes)` finds the first byte that is one of `bytes`**, a set of bytes rather
+  than a needle: in `"key=v;w"`, `findAny(";=")` is 3, at the `=`.
 - **`contains` also takes a byte**, as the array method does: `s.contains(',')` is the same
   test as `s.contains(",")`.
 
@@ -923,24 +928,20 @@ k|v=w file.tar|gz README||
 - **`splitFirst` and `splitLast` never fail.** With no separator they give the whole text
   and `""`, so `"home".splitFirst(" ")` is `("home", "")`. Use `contains` first when the
   difference between `"home"` and `"home "` matters.
-- **Not yet:** `parts.join(sep)`. Append the parts to a buffer instead:
+- **`parts.join(sep)` puts the parts back together**, with `sep` between each two, as new
+  text. It works on any array or slice of strings, and an empty array gives `""`:
 
 ```java
 void main() {
-    string[..>] parts = ["x", "y", "z"];
-    u8[..>] joined = [];
-    for (i64 i = 0; i < parts.len; i++) {
-        if (i > 0) {
-            joined.append(", ");
-        }
-        joined.append(parts[i]);
-    }
-    println(joined);
+    string[..>] parts = "2026-11-30".split("-");
+    u8[.] dotted = parts.join(".");
+    string[..>] none = [];
+    println("${dotted} ${parts[1:].join("/")} [${none.join(",")}]");
 }
 ```
 
 ```output
-x, y, z
+2026.11.30 11/30 []
 ```
 
 A view from `split` is rooted at the text it came from, so the text must outlive the array
@@ -996,8 +997,36 @@ apple
 - **Case mapping is ASCII only.** Other bytes, such as the two of `é`, stay as they are.
   Unicode case mapping waits for the Unicode tables (STDLIB §3.5).
 - **`repeat` of a negative count fails with `INVALID`**, and gives no text.
-- **Not yet:** `replaceAll`, `replaceFirst`, `pad(w)` and `padEnd(w)` on text. Number
-  `pad` works (above).
+
+`replaceAll` and `replaceFirst` replace text, and `pad(w)` and `padEnd(w)` align it in `w`
+code points, as `pad` does for numbers:
+
+```java
+void main() {
+    string s = "the cat sat on the mat";
+    println(s.replaceAll("at", "og"));
+    println("${s.replaceFirst("the", "a")} | ${"aaa".replaceAll("aa", "b")}");
+    println("[${"7".pad(3)}] [${"héllo".pad(7)}] [${"ab".padEnd(4)}] [${"long".pad(2)}]");
+    u8[.] bad @err = s.replaceAll("", "x");
+    println("${status.name(err)}");
+}
+```
+
+```output
+the cog sog on the mog
+a cat sat on the mat | ba
+[  7] [  héllo] [ab  ] [long]
+INVALID
+```
+
+- **`replaceAll` goes left to right and doesn't overlap**: in `"aaa"`, the first `"aa"` is
+  replaced and the last `a` is left. `replaceFirst` with nothing to replace gives the text
+  unchanged.
+- **An empty `from` fails with `INVALID`**, and gives no text: there's no one place it
+  would go.
+- **`pad` and `padEnd` count code points**, so `héllo` is 5 wide, though it is 6 bytes.
+  Text already `w` wide or wider is unchanged. Display width, where some characters take
+  two columns, waits for the Unicode tables (STDLIB §3.5).
 
 ### Bytes
 
@@ -1111,8 +1140,9 @@ overlong false: 2f
 ```
 
 - **`hex()` on text gives its bytes in hex**, two digits each: `"hi".hex()` is `6869`.
-- **Not yet:** `codePointCount()`, `utf8()` on an array of code points, and
-  `appendUtf8`. Count with a loop over `codePoints()`, and encode one code point at a time
-  with `utf8()`, as above.
+- **`codePointCount()`** is how many code points `codePoints()` gives: `"héllo"` has 5,
+  and an invalid sequence counts as one, the U+FFFD it gives.
+- **Not yet:** `utf8()` on an array of code points, and `appendUtf8`. Encode one code
+  point at a time with `utf8()`, as above.
 - **Unicode properties** (`isAlphabetic`, `isWhitespace`, case mapping on `u32`, display
   width) come later, with the Unicode tables (STDLIB §3.5).

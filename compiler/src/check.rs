@@ -5903,6 +5903,7 @@ impl<'p, 'a> Checker<'p, 'a> {
         span: Span,
         consumed: bool,
     ) -> Option<Ty> {
+        let mut pkg = "zink.lang";
         let (cls, text_only) = match name.name.as_str() {
             "lines" => ("LineIterator", true),
             "words" => ("WordIterator", true),
@@ -5910,21 +5911,31 @@ impl<'p, 'a> Checker<'p, 'a> {
             "codePoints" => ("CodePointIterator", true),
             "chunks" => ("ChunkIterator", false),
             "windows" => ("WindowIterator", false),
-            "repeat" | "split" => ("TextMethods", true),
+            "repeat" | "split" | "replaceAll" | "replaceFirst" | "pad" | "padEnd"
+            | "codePointCount" | "equalsIgnoreCase" => ("TextMethods", true),
+            // On any array or slice of strings (STDLIB §3.2).
+            "join" if e.is_string() => ("TextMethods", false),
+            // Through a writable view, so a cursor array, whose index a shuffle would
+            // permute, and variable-size elements go on to the built-in method and its
+            // errors (STDLIB §7.1).
+            "shuffle" if !self.prog.variable_size(e) => {
+                pkg = "zink.random";
+                ("Rng", false)
+            }
             _ => return None,
         };
         let sliceable = match kind {
             SeqKind::Array(k) => k.sliceable(),
             _ => true,
         };
-        if text_only && (*e != Ty::u8() || !sliceable) {
+        if (text_only && *e != Ty::u8()) || ((text_only || pkg != "zink.lang") && !sliceable) {
             return None;
         }
         let prog = self.prog;
         let id = prog
             .classes
             .iter()
-            .position(|c| c.name == cls && c.package == "zink.lang")?;
+            .position(|c| c.name == cls && c.package == pkg)?;
         let ms: Vec<&MethodInfo> = prog.classes[id]
             .methods
             .iter()

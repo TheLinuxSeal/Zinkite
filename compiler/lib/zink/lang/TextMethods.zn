@@ -16,6 +16,101 @@ class TextMethods {
         return out;
     }
 
+    // s with each from replaced by to, left to right, without overlaps: "aaa" with "aa"
+    // replaced by "b" is "ba". INVALID, and no text, for an empty from.
+    static u8[.] replaceAll(string s, string from, string to) {
+        u8[..>] out = [];
+        if (from.len == 0) {
+            return #status.INVALID out;
+        }
+        i64 start = 0;
+        while (true) {
+            i64 at @missing = s.find(from, start);
+            if (missing != 0) {
+                break;
+            }
+            out.append(s[start:at]);
+            out.append(to);
+            start = at + from.len;
+        }
+        out.append(s[start:s.len]);
+        return out;
+    }
+
+    // s with its first from replaced by to; s itself when there is none. INVALID, and no
+    // text, for an empty from.
+    static u8[.] replaceFirst(string s, string from, string to) {
+        u8[..>] out = [];
+        if (from.len == 0) {
+            return #status.INVALID out;
+        }
+        i64 at @missing = s.find(from);
+        if (missing != 0) {
+            out.append(s);
+            return out;
+        }
+        out.append(s[0:at]);
+        out.append(to);
+        out.append(s[at + from.len:s.len]);
+        return out;
+    }
+
+    // s right-aligned in w code points, spaces before it, as pad(w) on numbers; s itself
+    // when it has w or more.
+    static u8[.] pad(string s, i64 w) {
+        u8[..>] out = [];
+        for (i64 n = codePointCount(s); n < w; n++) {
+            out +> ' ';
+        }
+        out.append(s);
+        return out;
+    }
+
+    // s left-aligned in w code points, spaces after it.
+    static u8[.] padEnd(string s, i64 w) {
+        u8[..>] out = [];
+        out.append(s);
+        for (i64 n = codePointCount(s); n < w; n++) {
+            out +> ' ';
+        }
+        return out;
+    }
+
+    // How many code points s.codePoints() gives, an invalid sequence counting as one,
+    // as the U+FFFD it gives.
+    static i64 codePointCount(string s) {
+        i64 n = 0;
+        for (u32 _c : s.codePoints()) {
+            n++;
+        }
+        return n;
+    }
+
+    // Whether a and b are equal with ASCII letters compared regardless of case.
+    static bool equalsIgnoreCase(string a, string b) {
+        if (a.len != b.len) {
+            return false;
+        }
+        for (i64 i = 0; i < a.len; i++) {
+            if (a[i].toLower() != b[i].toLower()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The parts with sep between each two: ["a", "b"].join(", ") is "a, b".
+    static u8[.] join(string[:] parts, string sep) {
+        u8[..>] out = [];
+        for (i64 i = 0; i < parts.len; i++) {
+            if (i > 0) {
+                out.append(sep);
+            }
+            out.append(parts[i]);
+        }
+        return out;
+    }
+
     // The parts of s between each sep, eagerly, as views into s (STDLIB §3.2): what
     // splitBy gives, in an array. "a,,b".split(",") is ["a", "", "b"], and
     // "".split(",") is [""].

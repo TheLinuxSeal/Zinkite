@@ -1113,6 +1113,23 @@ static ZR_UNUSED zr_res_i64 zr_rfind(zr_slice s, zr_slice x) {
     return r;
 }
 
+/* The first byte of s that is one of `set`'s, or MISSING: a table of the set's bytes,
+ * then one pass, or memchr for a set of one. */
+static ZR_UNUSED zr_res_i64 zr_find_any(zr_slice s, zr_slice set) {
+    zr_res_i64 r = {0, 195}; /* MISSING */
+    const uint8_t *p = (const uint8_t *)s.p, *q = (const uint8_t *)set.p;
+    if (set.n == 1) {
+        const uint8_t *f = (const uint8_t *)memchr(p, q[0], (size_t)s.n);
+        if (f) { r.v = f - p; r.s = 0; }
+        return r;
+    }
+    uint64_t in[4] = {0, 0, 0, 0};
+    for (int64_t i = 0; i < set.n; i++) in[q[i] >> 6] |= (uint64_t)1 << (q[i] & 63);
+    for (int64_t i = 0; i < s.n; i++)
+        if (in[p[i] >> 6] >> (p[i] & 63) & 1) { r.v = i; r.s = 0; return r; }
+    return r;
+}
+
 /* Strict UTF-8 (RFC 3629): no overlong forms, no surrogates, nothing past U+10FFFF. */
 static ZR_UNUSED bool zr_valid_utf8(zr_slice s) {
     const uint8_t *p = (const uint8_t *)s.p;

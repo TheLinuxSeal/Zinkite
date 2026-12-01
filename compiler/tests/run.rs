@@ -8331,3 +8331,169 @@ void main() {
          4 -2\n"
     );
 }
+
+/// The text methods written in Zinkite (`TextMethods.zn`) and `findAny` (STDLIB §3):
+/// replacing without overlaps, padding by code points, joining, comparing without case,
+/// and their statuses.
+#[test]
+fn text_methods_replace_pad_join_and_find_any() {
+    let r = run(
+        r##"void main() {
+    string s = "the cat sat on the mat";
+    println(s.replaceAll("at", "og"));
+    println("aaa".replaceAll("aa", "b"));
+    println(s.replaceFirst("the", "a"));
+    println(s.replaceFirst("dog", "x"));
+    println("[${"7".pad(3)}] [${"héllo".pad(7)}] [${"ab".padEnd(4)}] [${"long".pad(2)}]");
+    println("${"héllo".codePointCount()} ${"".codePointCount()}");
+    println("${"Hello".equalsIgnoreCase("hELLO")} ${"Hello".equalsIgnoreCase("Help!")} ${"é".equalsIgnoreCase("É")}");
+    string[..>] parts = "a b c".split(" ");
+    println(parts.join(", "));
+    string[..>] none = [];
+    println("[${none.join(",")}] [${parts[0:1].join("-")}]");
+    println("${s.findAny("xyzm")} ${s.findAny("c")}");
+    i64 at @miss = s.findAny("Q!");
+    u8[.] bad @inv = s.replaceAll("", "x");
+    println("${status.name(miss)} ${status.name(inv)} ${bad.len}");
+    u8[..>] buf = [];
+    buf.append("x-y-z");
+    println(buf.replaceAll("-", "+"));
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "the cog sog on the mog\n\
+         ba\n\
+         a cat sat on the mat\n\
+         the cat sat on the mat\n\
+         [  7] [  héllo] [ab  ] [long]\n\
+         5 0\n\
+         true false false\n\
+         a, b, c\n\
+         [] [a]\n\
+         19 4\n\
+         MISSING INVALID 0\n\
+         x+y+z\n"
+    );
+}
+
+/// The binary searches and their `By` forms, `minIndexBy` and `maxIndexBy`, and `indexOf`,
+/// `contains`, `min` and `max` on strings and enums, across growable, capped and deque
+/// arrays and slices, with duplicates, NaN and empty arrays (STDLIB §7.1).
+#[test]
+fn binary_searches_and_index_methods_on_every_array_kind() {
+    let r = run(
+        r##"enum Color { RED, GREEN, BLUE }
+
+class Dog {
+    u32 id;
+    i64 age;
+}
+
+void main() {
+    i64[..>] xs = [1, 3, 3, 3, 7, 9];
+    println("${xs.lowerBound(3)} ${xs.upperBound(3)} ${xs.lowerBound(0)} ${xs.upperBound(9)} ${xs.lowerBound(4)} ${xs.upperBound(100)}");
+    println("${xs.binarySearch(3)} ${xs.binarySearch(9)} ${xs.binarySearch(1)}");
+    i64 at @miss = xs.binarySearch(4);
+    i64[..>] none = [];
+    i64 at2 @miss2 = none.binarySearch(4);
+    println("${status.name(miss)} ${status.name(miss2)} ${none.lowerBound(5)}");
+    i64[..~8] capped = [2, 4, 6];
+    i64[~.~] deq = [];
+    deq.pushFront(5);
+    deq.pushFront(3);
+    deq.push(8);
+    println("${capped.lowerBound(5)} ${deq.binarySearch(8)} ${deq.lowerBound(4)} ${xs[2:].lowerBound(7)}");
+    f64[..>] fs = [0.5, 1.5, 2.5];
+    fs.push(0.0 / 0.0);
+    println("${fs.lowerBound(2.0)} ${fs.binarySearch(1.5)} ${fs.lowerBound(0.0 / 0.0)}");
+    u32[..>] us = [1, 2, 4000000000];
+    println("${us.lowerBound(4000000000)} ${us.upperBound(0)}");
+    string[..>] words = ["apple", "fig", "kiwi", "pear"];
+    println("${words.binarySearch("kiwi")} ${words.lowerBound("grape")} ${words.indexOf("pear")} ${words.contains("plum")} ${words.min()} ${words.max()}");
+    i64 wi @wmiss = words.indexOf("plum");
+    println("${status.name(wmiss)}");
+    Color[..>] cs = [Color.GREEN, Color.BLUE, Color.RED];
+    println("${cs.indexOf(Color.BLUE)} ${cs.contains(Color.RED)} ${cs.min() == Color.RED} ${cs.max() == Color.BLUE}");
+    Dog[..>] dogs = [];
+    dogs +> new Dog(40, 2);
+    dogs +> new Dog(10, 5);
+    dogs +> new Dog(30, 5);
+    dogs +> new Dog(20, 9);
+    println("${dogs.lowerBoundBy(5, (Dog d) => d.age)} ${dogs.upperBoundBy(5, (Dog d) => d.age)} ${dogs.binarySearchBy(9, (Dog d) => d.age)}");
+    println("${dogs.minIndexBy((Dog d) => d.id)} ${dogs.maxIndexBy((Dog d) => d.age)} ${dogs.maxIndexBy((Dog d) => d.id)}");
+    i64 e @empty = none.minIndexBy((i64 x) => x);
+    println("${status.name(empty)}");
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "1 4 0 6 4 6\n\
+         1 5 0\n\
+         MISSING MISSING 0\n\
+         2 2 1 2\n\
+         2 1 3\n\
+         2 0\n\
+         2 2 3 false apple pear\n\
+         MISSING\n\
+         1 true true true\n\
+         1 3 3\n\
+         1 3 0\n\
+         EMPTY\n"
+    );
+}
+
+/// `xs.shuffle(r)` (STDLIB §7.1): the same seed gives the same order, on an array, a capped
+/// array and part of one through a slice, and each order of three comes up about as often.
+#[test]
+fn shuffle_is_seeded_and_even() {
+    let r = run(
+        r##"import zink.random.*;
+
+void main() {
+    Rng r = random.seeded(7);
+    i64[..>] xs = [1, 2, 3, 4, 5, 6, 7, 8];
+    xs.shuffle(r);
+    println("${xs}");
+    string[..~16] ws = ["a", "b", "c", "d", "e", "f"];
+    ws.shuffle(r);
+    println("${ws}");
+    xs[0:4].shuffle(r);
+    println("${xs}");
+    // Every order of 3 appears about equally often.
+    hashmap<i64, i64> seen = [];
+    for (i64 t = 0; t < 60000; t++) {
+        i64[..~3] a = [1, 2, 3];
+        a.shuffle(r);
+        i64 key = a[0] * 100 + a[1] * 10 + a[2];
+        seen.put(key, seen.getOr(key, 0) + 1);
+    }
+    i64 lo = 60000;
+    i64 hi = 0;
+    for (var e : seen) {
+        lo = min(lo, e.value);
+        hi = max(hi, e.value);
+    }
+    println("${seen.len} ${lo > 9600} ${hi < 10400}");
+    i64[..>] one = [5];
+    i64[..>] empty = [];
+    one.shuffle(r);
+    empty.shuffle(r);
+    println("${one} ${empty}");
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "[7, 1, 3, 4, 5, 8, 2, 6]\n\
+         [d, e, b, f, c, a]\n\
+         [1, 7, 3, 4, 5, 8, 2, 6]\n\
+         6 true true\n\
+         [5] []\n"
+    );
+}

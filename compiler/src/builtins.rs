@@ -781,6 +781,7 @@ pub fn slice_receiver(name: &str, first_param_is_string: bool) -> bool {
             | "endsWith"
             | "find"
             | "rfind"
+            | "findAny"
             | "count"
             | "splitFirst"
             | "splitLast"

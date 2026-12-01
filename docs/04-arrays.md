@@ -1365,9 +1365,12 @@ example.zn:8:5: error: a radix sort's key is a number or a string, and this is b
   afterwards; on a cursor array it follows its element (above, "Cursor arrays"). Nothing is
   freed, so a sort isn't a removal under rule R, except on a capped ring or gap buffer,
   which a sort may first join into one block.
-- **Not yet:** `shuffle(rng)`, and the natural order of a class that `implements ordered`
-  with a `compareTo` method: both type-check, and the C backend doesn't generate code for
-  them yet ([What isn't there yet](15-not-yet.md)).
+- **`shuffle(r)` puts the elements in a random order**, every order equally likely, with an
+  `Rng` from `zink.random` ([Library: data and numbers](14-library-data.md)). It works on an
+  array or a writable view, but not yet on a cursor array.
+- **Not yet:** the natural order of a class that `implements ordered` with a `compareTo`
+  method: it type-checks, and the C backend doesn't generate code for it yet
+  ([What isn't there yet](15-not-yet.md)).
 
 ## Searching
 
@@ -1378,6 +1381,8 @@ example.zn:8:5: error: a radix sort's key is a number or a string, and this is b
 | `findIndex(pred)` | the first index where `pred` is true | `MISSING` |
 | `any(pred)`, `all(pred)` | whether `pred` is true for any, or for all | |
 | `count(pred)` | how many elements `pred` is true for | |
+| `binarySearch(x)` | on a sorted array, the index of an element equal to `x` | `MISSING` |
+| `lowerBound(x)`, `upperBound(x)` | on a sorted array, the first index whose element is `>= x`, or `> x` | |
 
 ```java
 class Row {
@@ -1408,12 +1413,47 @@ void main() {
 fig at 1, plum 0 MISSING
 ```
 
-- **`indexOf` and `contains` compare with `==`.** Today they work on arrays of numbers and
-  `bool`; on strings, enums and classes they type-check but the C backend doesn't generate
-  them yet. `findIndex` and `any` with a lambda work for every element type:
-  `words.any((string w) => w == "x")`.
-- **Not yet:** `binarySearch`, `lowerBound`, `upperBound` and their `By` forms
-  ([What isn't there yet](15-not-yet.md)).
+- **`indexOf` and `contains` compare with `==`.** They work on arrays of numbers, `bool`,
+  enums and strings; on classes they type-check but the C backend doesn't generate them
+  yet. `findIndex` and `any` with a lambda work for every element type:
+  `rows.any((Row r) => r.key == "x")`.
+
+The binary searches need the array sorted, ascending in the elements' natural order, or by
+a key function in the `By` forms, which take the key to look for first:
+
+```java
+class Row {
+    string key;
+    i64 num;
+}
+
+void main() {
+    i64[..>] xs = [1, 3, 3, 3, 7, 9];
+    i64 at @_ = xs.binarySearch(3);
+    i64 none @gone = xs.binarySearch(4);
+    println("${at} ${status.name(gone)} ${xs.lowerBound(3)} ${xs.upperBound(3)} ${xs.lowerBound(4)} ${xs.upperBound(100)}");
+    string[..>] words = ["apple", "fig", "kiwi", "pear"];
+    i64 w @_ = words.binarySearch("kiwi");
+    println("${w} ${words.lowerBound("grape")} ${words.indexOf("pear")} ${words.contains("plum")}");
+    Row[..>] rows = [];
+    rows +> new Row("a", 2) +> new Row("b", 5) +> new Row("c", 5) +> new Row("d", 9);
+    i64 r @_ = rows.binarySearchBy(9, (Row x) => x.num);
+    println("${rows.lowerBoundBy(5, (Row x) => x.num)} ${rows.upperBoundBy(5, (Row x) => x.num)} ${r}");
+}
+```
+
+```output
+1 MISSING 1 4 4 6
+2 2 3 false
+1 3 3
+```
+
+- **`lowerBound` is where `x` would go** to keep the array sorted, before any equal
+  elements, and `upperBound` after them; the two never fail. `binarySearch` gives
+  `lowerBound`'s index when the element there is equal, so the first of several equal
+  ones, and `MISSING` otherwise.
+- **They take O(log n) steps**, and on an array that isn't sorted, give some index without
+  failing. On floats, NaN sorts last, as in `sort()`.
 
 ## Building new values: `filter`, `map`, `fold`, `sum`, `min`, `max`
 
@@ -1424,6 +1464,7 @@ fig at 1, plum 0 MISSING
 | `fold(init, f)` | `f(f(init, a[0]), a[1])` and so on: one value from all of them | |
 | `sum()` | the total of a number array; overflow stops the program | |
 | `min()`, `max()` | the smallest or largest element | `EMPTY` on an empty array |
+| `minIndexBy(key)`, `maxIndexBy(key)` | the index of the first element with the smallest or largest key | `EMPTY` on an empty array |
 
 ```java
 void main() {
@@ -1458,8 +1499,11 @@ void main() {
 - **`sum` needs numbers, and `min` and `max` `ordered` elements.** `sum` of an empty array
   is 0.
 - **On floats, `min()` and `max()` put NaN last**, as sorting does: `max()` of an array
-  holding a NaN is NaN, and `min()` is the least of the rest. On strings they compare text.
-- **Not yet:** `minIndexBy` and `maxIndexBy` ([What isn't there yet](15-not-yet.md)).
+  holding a NaN is NaN, and `min()` is the least of the rest. On strings they compare text,
+  and on enums their order of declaration.
+- **`minIndexBy(key)` and `maxIndexBy(key)` give an index**, so the caller can take a
+  reference to the element: with `(Row r) => r.num`, `rows[rows.maxIndexBy(...)]` is the
+  row with the largest `num`, the first of them on a tie.
 
 ## Editing: `pushAll`, `retain`, `dedup`
 
@@ -1710,8 +1754,7 @@ These are designed and type-check, but the C backend doesn't generate code for t
 or the compiler handles them differently from the design. Chapter 15,
 [What isn't there yet](15-not-yet.md), collects them with everything else.
 
-- `binarySearch`, `lowerBound`, `upperBound` and their `By` forms; `minIndexBy`,
-  `maxIndexBy`; `shuffle`; `indexOf` and `contains` on arrays of strings, enums and
+- `shuffle` on a cursor array; `indexOf`, `contains`, `min()` and `max()` on arrays of
   classes.
 - Heaps: `heapPush`, `heapPop` and `heapify` on `T[..~]` arrays
   ([STDLIB §7.2](../STDLIB.md#72-heaps-v1)).

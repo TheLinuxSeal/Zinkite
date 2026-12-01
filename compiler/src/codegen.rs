@@ -372,6 +372,16 @@ fn switch_ty(t: Ty) -> Ty {
     }
 }
 
+/// Whether `natural_eq` and `natural_less` compare values of this type: numbers, enums
+/// and strings. Class values aren't compared in C yet.
+fn natural_order(t: &Ty, prog: &Program) -> bool {
+    match settle(t.unref()) {
+        Ty::Prim(_) => true,
+        Ty::Class(c, _) => prog.classes[c].kind == ClassKind::Enum,
+        t => t.is_string(),
+    }
+}
+
 /// A literal's type once nothing else decides it.
 fn settle(t: &Ty) -> Ty {
     match t {
@@ -6304,6 +6314,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                         fail(format!("zr_find({}, {}, {})", s, a0, from), Ty::i64())
                     }
                     "rfind" => fail(format!("zr_rfind({}, {})", s, a0), Ty::i64()),
+                    "findAny" => fail(format!("zr_find_any({}, {})", s, a0), Ty::i64()),
                     "count" => ok(format!("zr_count({}, {})", s, a0), Ty::i64()),
                     "isValidUtf8" => ok(format!("zr_valid_utf8({})", s), Ty::bool()),
                     "compareTo" => ok(format!("zr_cmp({}, {})", s, a0), Ty::Prim(Prim::I32)),
@@ -6614,33 +6625,87 @@ impl<'p, 'a> Gen<'p, 'a> {
                     el,
                 )
             }
-            "contains" | "indexOf" if matches!(el, Ty::Prim(_)) => {
+            // With `==`: numbers, enums and strings (STDLIB §7.1).
+            "contains" | "indexOf" if natural_order(&el, self.prog) => {
                 let x = arg(self, 0);
+                let eq = self.natural_eq(&arr.at("_i"), "_x", &el, span);
                 if m == "contains" {
                     ok(
                         format!(
-                            "({{ {} {} _x = {}; bool _f = false; for (int64_t _i = 0; _i < {}; _i++) if ({} == _x) {{ _f = true; break; }} _f; }})",
-                            ptr,
-                            ec,
-                            x,
-                            len,
-                            arr.at("_i")
+                            "({{ {} {} _x = {}; bool _f = false; for (int64_t _i = 0; _i < {}; _i++) if ({}) {{ _f = true; break; }} _f; }})",
+                            ptr, ec, x, len, eq
                         ),
                         Ty::bool(),
                     )
                 } else {
                     fail(
                         format!(
-                            "({{ {} {} _x = {}; zr_res_i64 _r = {{0, 195}}; for (int64_t _i = 0; _i < {}; _i++) if ({} == _x) {{ _r.v = _i; _r.s = 0; break; }} _r; }})",
-                            ptr,
-                            ec,
-                            x,
-                            len,
-                            arr.at("_i")
+                            "({{ {} {} _x = {}; zr_res_i64 _r = {{0, 195}}; for (int64_t _i = 0; _i < {}; _i++) if ({}) {{ _r.v = _i; _r.s = 0; break; }} _r; }})",
+                            ptr, ec, x, len, eq
                         ),
                         Ty::i64(),
                     )
                 }
+            }
+            // On an array sorted ascending, by the elements' natural order or by a key's:
+            // the first index whose element isn't before x, or is after it; binarySearch
+            // gives lowerBound's index when the element there is equal, and MISSING when it
+            // isn't (STDLIB §7.1).
+            "lowerBound" | "upperBound" | "binarySearch" | "lowerBoundBy" | "upperBoundBy"
+            | "binarySearchBy" => {
+                let by = m.ends_with("By");
+                let x = arg(self, 0);
+                let (kt, key_m, key_lo) = if by {
+                    let f = &args[1].expr;
+                    let (_, kt) = self.fn_sig(f);
+                    let km = self.apply(f, &[arr.at("_m")]);
+                    let kl = self.apply(f, &[arr.at("_lo")]);
+                    (kt, km, kl)
+                } else {
+                    (el.clone(), arr.at("_m"), arr.at("_lo"))
+                };
+                let kc = self.cty(&kt, span);
+                let right = if m.starts_with("upper") {
+                    format!("!{}", self.natural_less("_x", "_k", &kt, span))
+                } else {
+                    self.natural_less("_k", "_x", &kt, span)
+                };
+                let search = format!(
+                    "{ptr} {kc} _x = {x}; int64_t _lo = 0, _hi = {len}; while (_lo < _hi) {{ int64_t _m = _lo + (_hi - _lo) / 2; {kc} _k = {key_m}; if ({right}) _lo = _m + 1; else _hi = _m; }}",
+                );
+                if m.starts_with("binarySearch") {
+                    let after = self.natural_less("_x", "_k", &kt, span);
+                    let missing = crate::builtins::status_code("MISSING").unwrap_or(195);
+                    fail(
+                        format!(
+                            "({{ {search} zr_res_i64 _r = {{0, {missing}}}; if (_lo < {len}) {{ {kc} _k = {key_lo}; if (!{after}) {{ _r.v = _lo; _r.s = 0; }} }} _r; }})"
+                        ),
+                        Ty::i64(),
+                    )
+                } else {
+                    ok(format!("({{ {search} _lo; }})"), Ty::i64())
+                }
+            }
+            // The index of the first element with the smallest or largest key; EMPTY for no
+            // elements (STDLIB §7.1).
+            "minIndexBy" | "maxIndexBy" => {
+                let f = &args[0].expr;
+                let (_, kt) = self.fn_sig(f);
+                let kc = self.cty(&kt, span);
+                let k0 = self.apply(f, &[arr.at("0")]);
+                let ki = self.apply(f, &[arr.at("_i")]);
+                let better = if m == "minIndexBy" {
+                    self.natural_less("_k", "_best", &kt, span)
+                } else {
+                    self.natural_less("_best", "_k", &kt, span)
+                };
+                let empty = crate::builtins::status_code("EMPTY").unwrap_or(192);
+                fail(
+                    format!(
+                        "({{ {ptr} zr_res_i64 _r = {{0, {empty}}}; if ({len}) {{ _r.s = 0; {kc} _best = {k0}; for (int64_t _i = 1; _i < {len}; _i++) {{ {kc} _k = {ki}; if ({better}) {{ _best = _k; _r.v = _i; }} }} }} _r; }})"
+                    ),
+                    Ty::i64(),
+                )
             }
             "sum" if matches!(el, Ty::Prim(_)) => {
                 // A sum that overflows stops the program (STDLIB §7.1).
@@ -6653,7 +6718,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                     el,
                 )
             }
-            "min" | "max" if matches!(el, Ty::Prim(_)) || el.is_string() => {
+            "min" | "max" if natural_order(&el, self.prog) => {
                 let rt = res(self);
                 // In their natural order, which puts a NaN last (STDLIB §7.1).
                 let at = arr.at("_i");

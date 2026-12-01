@@ -464,46 +464,44 @@ void main() {
 
 | Area | Not generated yet | What to write today |
 |---|---|---|
-| sorting and searching | `shuffle`, `binarySearch`, `lowerBound`, `upperBound` and their `By` forms, `minIndexBy`, `maxIndexBy` | a loop; `sort` and `partialSort` for order |
+| sorting and searching | `shuffle` on a cursor array | swap elements in a loop, with `r.range(0, i + 1)` |
 | heaps ([STDLIB §7.2](../STDLIB.md#72-heaps-v1)) | `heapPush`, `heapPop`, `heapify` | `partialSort`, or a sorted array |
-| on arrays of strings, enums or classes | `indexOf`, `contains`, `min()`, `max()` | `findIndex` and `any` with a lambda |
+| on arrays of classes | `indexOf`, `contains`, `min()`, `max()` | `findIndex` and `any` with a lambda; `minIndexBy` with a key |
 | `map` | a lambda that returns an array | build the arrays in a loop |
-| text | `findAny`, `equalsIgnoreCase`, `replaceAll`, `replaceFirst`, `pad`, `padEnd`, `codePointCount`, `parts.join(sep)` | a loop; compare `toLower()` copies; append to a buffer; count with `codePoints()` |
 | code points | `appendUtf8`, `utf8()` on a `u32` array, and reading `utf8()`'s status (a value that isn't a code point gives U+FFFD and no status) | `utf8()` on each code point, after testing its range |
 | numbers | `sci(d)`, `isAlnum()`, `isHexDigit()`, `isPrint()` on bytes | `fixed(d)`; tests on the byte's range |
 | printing | arrays of arrays, of enums and of classes | print the elements in a loop |
 | caps | a cap given by a static, `u8[..~CAP]` | write the number |
 
-For example, `join`:
+For example, a heap:
 
 ```java
 void main() {
-    string[..>] parts = "a b c".split(" ");
-    u8[.] line = parts.join(",");
-    println(line);
+    i64[..~] todo = [];
+    todo.heapPush(5, (i64 a, i64 b) => a < b);
 }
 ```
 
 ```error
-example.zn:3:18: error: the C backend doesn't support `join` on arrays yet
+example.zn:3:5: error: the C backend doesn't support `heapPush` on arrays yet
 ```
+
+Until heaps are generated, sort the array and take from its end:
 
 ```java
 void main() {
-    string[..>] parts = "a b c".split(" ");
-    u8[..>] line = [];
-    for (i64 i = 0; i < parts.len; i++) {
-        if (i > 0) {
-            line.append(",");
-        }
-        line.append(parts[i]);
+    i64[..~] todo = [5, 1, 3];
+    todo.sortDescending();
+    while (todo.len > 0) {
+        i64 next @_ = todo.pop();
+        print("${next} ");
     }
-    println(line);
+    println("");
 }
 ```
 
 ```output
-a,b,c
+1 3 5 
 ```
 
 ### Limits

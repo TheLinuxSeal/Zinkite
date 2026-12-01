@@ -263,8 +263,8 @@ bool s.equalsIgnoreCase(string other)  // ASCII letters only
 ```
 u8[.] s.toUpper()                           // ASCII letters; every other byte unchanged
 u8[.] s.toLower()
-u8[.] s.replaceAll(string from, string to)  // INVALID when from == ""
-u8[.] s.replaceFirst(string from, string to)
+u8[.] s.replaceAll(string from, string to)  // INVALID when from == ""; left to right, no overlaps
+u8[.] s.replaceFirst(string from, string to) // INVALID when from == ""; s itself when from isn't in it
 u8[.] s.repeat(i64 n)                       // INVALID for a negative n
 u8[.] s.pad(i64 w)                          // right-aligned in w code points, as pad(w) on numbers
 u8[.] s.padEnd(i64 w)                       // left-aligned

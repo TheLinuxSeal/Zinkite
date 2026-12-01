@@ -86,24 +86,14 @@ u64 random.secureU64()
 ```java
 import zink.random.*;
 
-// Fisher-Yates: every order is equally likely.
-void shuffle(string[..~]& xs, Rng& r) {
-    for (i64 i = xs.len - 1; i > 0; i--) {
-        i64 j = r.range(0, i + 1);
-        string t = xs[i];
-        xs[i] = xs[j];
-        xs[j] = t;
-    }
-}
-
 void main() {
     string[..~] deck = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
     Rng r = random.seeded(2026);
     Rng saved = r;
-    shuffle(deck, r);
+    deck.shuffle(r);
     println("${deck}");
     string[..~] again = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
-    shuffle(again, saved);
+    again.shuffle(saved);
     println("the copy deals the same: ${deck == again}");
 }
 ```
@@ -112,6 +102,10 @@ void main() {
 [2, Q, 3, A, 10, 5, 6, 7, K, J, 9, 4, 8]
 the copy deals the same: true
 ```
+
+- **`xs.shuffle(r)` is Fisher-Yates**: every order is equally likely, and it draws
+  `xs.len - 1` numbers from `r`, so the same seed gives the same order
+  ([Arrays](04-arrays.md#sorting)).
 
 - **For keys, tokens and salts, use `random.secureBytes` and `random.secureU64`**, which
   read the kernel's `getrandom`. It never fails on a running Linux system; it can only
