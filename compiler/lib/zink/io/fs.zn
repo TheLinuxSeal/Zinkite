@@ -9,6 +9,7 @@ public class fs {
     private static extern("zr_fs_read_into") u8 cReadInto(string path, u8[..>]& buf, i32 what);
     private static extern("zr_fs_copy") u8 cCopy(string from, string to);
     private static extern("zr_fs_temp") i64 cTemp(u8[..>]& path, i32 dir);
+    private static extern("zr_fs_remove_tree") u8 cRemoveTree(string root);
 
     public static bool exists(string path) {
         return cOp(5, path, "", 0) == 1;
@@ -47,53 +48,10 @@ public class fs {
     }
 
     // Recursively, never following links: a link to a directory goes, not what it points
-    // at. A missing path is success. Written with a stack of directories, as dirwalk is.
+    // at, even one put in a directory's place while this runs. A missing path is success.
     public static void removeAll(string root) {
-        Stat s @err = statOf(root, 0);
-        if (err == status.NOT_FOUND) {
-            return;
-        }
-        if (err != 0) {
-            return #err;
-        }
-        if (!s.isDir) {
-            u8 r = cOp(0, root, "", 0);
-            return #r;
-        }
-        u8[..>] paths = [];         // every path built; it only grows, so the views stay valid
-        string[..>] dirs = [];      // every directory, parents before their children
-        string[..~] todo = [];
-        todo +> root;
-        while (string d : todo ->) {
-            dirs +> d;
-            Dir dir @openErr = Dir.open(d);
-            if (openErr != 0) {
-                return #openErr;
-            }
-            defer @_ = dir.close();
-            u8[..>] names = [];
-            while (DirEntry e : dir.next(names)) {
-                i64 start = paths.len;
-                paths.append(d);
-                paths +> '/';
-                paths.append(e.name);
-                string full = paths[start:];
-                if (e.isDir) {
-                    todo +> full;
-                } else {
-                    u8 r = cOp(0, full, "", 0);
-                    if (r != 0 && r != status.NOT_FOUND) {
-                        return #r;
-                    }
-                }
-            }
-        }
-        for (i64 i = dirs.len - 1; i >= 0; i--) {
-            u8 r = cOp(0, dirs[i], "", 0);
-            if (r != 0 && r != status.NOT_FOUND) {
-                return #r;
-            }
-        }
+        u8 err = cRemoveTree(root);
+        return #err;
     }
 
     // The contents and the mode, with copy_file_range where it can. IS_DIRECTORY for one.

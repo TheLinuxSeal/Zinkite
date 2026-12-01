@@ -3950,7 +3950,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                 (self.int_lit(*v, &lt), lt)
             }
             // The standard streams: Files for descriptors 0, 1 and 2, whose handles have
-            // generation 0 (STDLIB §2.1).
+            // generation 1, the first (STDLIB §2.1).
             None if matches!(n, "stdin" | "stdout" | "stderr")
                 && matches!(settle(&t), Ty::Class(..)) =>
             {
@@ -3961,7 +3961,10 @@ impl<'p, 'a> Gen<'p, 'a> {
                     "stdout" => 1,
                     _ => 2,
                 };
-                (format!("(({}){{.f_h = {}}})", ct, fd), ty)
+                (
+                    format!("(({}){{.f_h = (INT64_C(1) << 32 | {})}})", ct, fd),
+                    ty,
+                )
             }
             None => (
                 self.unsupported(span, &format!("`{}` (a library name)", n)),

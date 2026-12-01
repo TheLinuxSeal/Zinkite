@@ -3,8 +3,11 @@ package zink.os;
 import zink.time.*;
 
 // A program to run, set up step by step (STDLIB §5.1). Its arguments and environment
-// changes share its one growable field: each a run of bytes ended by a NUL, which no
-// argument can hold; an environment change starts with 1 (set) or 2 (unset).
+// changes share its one growable field: each a kind, 0 for an argument, 1 for a set or 2
+// for an unset, then its bytes, ended by a NUL. Only the first byte says the kind, so an
+// argument can start with any byte. One that can't reach the program as it is, an
+// argument or variable with a NUL in it, or a name that's empty or has '=', makes the
+// command INVALID when it's run, as Rust's Command does.
 public class Command {
     private string program;
     // Its working directory; "" keeps this one's. A view: what it views must outlive the command.
@@ -14,12 +17,17 @@ public class Command {
     // After this it's killed, and the call fails with TIMEOUT; 0 for no limit.
     public Duration timeout = new Duration(0);
     private u8[..>] text = [];
+    private bool invalid = false;
 
     public new(string program) {
         this.program = program;
     }
 
     public mut void arg(string a) {
+        if (a.contains(0)) {
+            invalid = true;
+        }
+        text +> 0;
         text.append(a);
         text +> 0;
     }
@@ -31,6 +39,9 @@ public class Command {
     }
 
     public mut void setEnv(string name, string value) {
+        if (!goodName(name) || value.contains(0)) {
+            invalid = true;
+        }
         text +> 1;
         text.append(name);
         text +> '=';
@@ -39,9 +50,17 @@ public class Command {
     }
 
     public mut void unsetEnv(string name) {
+        if (!goodName(name)) {
+            invalid = true;
+        }
         text +> 2;
         text.append(name);
         text +> 0;
+    }
+
+    // As env.set takes them: not empty, and no '=' or NUL.
+    private static bool goodName(string name) {
+        return name.len > 0 && !name.contains('=') && !name.contains(0);
     }
 
     // stdout and stderr inherited.
@@ -65,6 +84,9 @@ public class Command {
     // Runs alongside this program, with its stdin, stdout and stderr; input and timeout
     // don't apply.
     public Child spawn() {
+        if (invalid) {
+            return #status.INVALID Child.of(0);
+        }
         string[..>] argv = [];
         string[..>] envs = [];
         split(argv, envs);
@@ -76,6 +98,9 @@ public class Command {
     }
 
     private Exit go(u8[..>]& out, u8[..>]& errs, i32 capture) {
+        if (invalid) {
+            return #status.INVALID process.exit([0, 0]);
+        }
         string[..>] argv = [];
         string[..>] envs = [];
         split(argv, envs);
@@ -85,22 +110,24 @@ public class Command {
         return #st process.exit(r);
     }
 
-    // The program and its arguments, and the environment changes, as views into text.
+    // The program and its arguments, and the environment changes, as views into text:
+    // "NAME=VALUE" for a set, "NAME" for an unset.
     private void split(string[..>]& argv, string[..>]& envs) {
         argv +> program;
         i64 start = 0;
-        for (i64 i = 0; i < text.len; i++) {
-            if (text[i] == 0) {
-                string item = text[start:i];
-                if (item.len > 0 && item[0] == 1) {
-                    envs +> item[1:];
-                } else if (item.len > 0 && item[0] == 2) {
-                    envs +> item[1:];
-                } else {
-                    argv +> item;
-                }
-                start = i + 1;
+        while (start < text.len) {
+            u8 kind = text[start];
+            i64 end = start + 1;
+            while (text[end] != 0) {
+                end++;
             }
+            string item = text[start + 1:end];
+            if (kind == 0) {
+                argv +> item;
+            } else {
+                envs +> item;
+            }
+            start = end + 1;
         }
     }
 }

@@ -274,25 +274,36 @@ println(/* the escaped view */);
 
 ## Security, not memory corruption
 
-- [ ] NUL bytes are truncated wherever text crosses into C (`zr_cstr`, zink_rt.h:358):
+- [x] NUL bytes are truncated wherever text crosses into C (`zr_cstr`, zink_rt.h:358):
   `File.readAll("real.txt\0.png")` reads `real.txt`; the same for `writeAll`, `mkdir`,
   `env.set`, `process.run` arguments; `process.which("sh\0x")` returns `/usr/bin/sh\0x`.
-  Should be `INVALID`.
-- [ ] `Command` arguments can set the child's environment: `Command.arg`
+  Should be `INVALID`. Fixed 2026-11-30: `zr_nul` in every runtime function that gives
+  text to the system; `env.get` of such a name is MISSING, `fs.exists` false. `extern` C
+  calls are unchanged (DESIGN §12.6).
+- [x] `Command` arguments can set the child's environment: `Command.arg`
   (lib/zink/os/Command.zn:22–25, `split` 95–99) stores items NUL-separated, and one
   starting with byte 1 or 2 reads back as an env set or unset.
   `c.arg("\u{1}INJECTED=x")` sets `INJECTED`; `c.arg("x\0y")` is two arguments.
-- [ ] Zero-value handles alias live ones: a failed spawn's `Child.of(0)` (Command.zn:73)
+  Also `unsetEnv("A=B")` set `A`. Fixed: every item starts with a kind byte; a NUL, or a
+  name that's empty or has '=', makes run, output and spawn INVALID.
+- [x] Zero-value handles alias live ones: a failed spawn's `Child.of(0)` (Command.zn:73)
   makes `kill()` call `kill(0, SIGTERM)`, the whole process group, and `wait()` reap any
   child; a zero `File` is handle 0, stdin (`zr_io_fd` ~2021, `zr_start` ~3181), so
   `close()` closes stdin; started with fd 0 closed, the first File shares stdin's handle
-  and its writes are lost at exit (`zr_wflush_all` starts at fd 3, ~2139).
-- [ ] `File.writeAll`'s temporary file is created 0666 & umask and given the old mode only
+  and its writes are lost at exit (`zr_wflush_all` starts at fd 3, ~2139). Also `kill()`
+  after `wait()` could signal whatever process got the reaped pid. Fixed: generations
+  start at 1, so no handle is 0; descriptors 0–2 missing at start, or closed, get
+  `/dev/null` opened to fail as a closed one would, so no file takes them; the runtime
+  keeps the children spawn started and wait hasn't reaped, and kill and wait on any other
+  pid are BAD_HANDLE.
+- [x] `File.writeAll`'s temporary file is created 0666 & umask and given the old mode only
   after the write (zink_rt.h:2322–2325): a 0600 file's new contents are world-readable
-  meanwhile.
-- [ ] Suspected: `fs.removeAll` opens directories by path after `readdir`, so a directory
+  meanwhile. Fixed: it's created with the old file's mode, less the umask (checked with
+  strace: `0600` for a 0600 file; no test, since the file lives only during the write).
+- [x] Suspected: `fs.removeAll` opens directories by path after `readdir`, so a directory
   swapped for a symlink is followed (the time-of-check race other languages' remove-all
-  had).
+  had). Confirmed, 98 of 200 runs lost files outside the tree; fixed with `openat`,
+  O_NOFOLLOW and `unlinkat` in the runtime (`zr_fs_remove_tree`): 0 of 200.
 
 ## Wrong results
 

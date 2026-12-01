@@ -1,6 +1,8 @@
 package zink.os;
 
-// A program running alongside this one (STDLIB §5.1).
+// A program running alongside this one (STDLIB §5.1). It's a handle: once one copy has
+// waited for it, the others fail with BAD_HANDLE, as one from a failed spawn does, so
+// none can signal whatever later gets its pid.
 public class Child {
     private i64 pid;
 

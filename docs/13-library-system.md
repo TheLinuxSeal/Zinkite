@@ -1129,7 +1129,7 @@ Exit c.output(u8[..>]& out)                     // stdout appended to out
 Exit c.outputBoth(u8[..>]& out, u8[..>]& errs)  // stdout and stderr captured separately
 Child c.spawn()                                 // runs alongside this program
 
-Exit ch.wait()                                  // waits for it to end: ECHILD when already waited for
+Exit ch.wait()                                  // waits for it to end: BAD_HANDLE when already waited for
 void ch.kill()                                  // SIGTERM
 void ch.killNow()                               // SIGKILL
 ```
@@ -1175,13 +1175,15 @@ void main() {
 ```output
 working
 it exited with 7
-waiting again: ECHILD
+waiting again: BAD_HANDLE
 killed by signal 15
 ```
 
 - **Wait for every child you spawn.** One that ends before it is waited for stays in the
   process table until the program ends.
-- **`kill` and `killNow` fail with `ESRCH`** for a child that has ended and been waited for.
+- **A `Child` is a handle.** Once a copy has waited for it, `wait`, `kill` and `killNow` on
+  any copy fail with `BAD_HANDLE`, as they do for the `Child` a failed `spawn` gives. Its
+  process number may then belong to another process, which they never reach.
 
 ## The terminal: `term`
 

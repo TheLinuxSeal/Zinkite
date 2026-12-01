@@ -69,6 +69,7 @@ These follow from the memory model and the status code. Every section below keep
 7. **A function that can't fail sets no status**, so calling it never needs a check. Writers set none per call and report once, at `finish()` (§9.7).
 8. **Nothing in the library stops the program.** Every failure is a status, and a caller that doesn't read it stops there, at its own line (DESIGN §7.6).
    - **An argument value a function can't take fails with `INVALID`**, and the value is the zero value: `rng.range(5, 1)`, `clamp(x, 10, 1)`, `"ab".repeat(-1)`, `xs.chunks(0)`, `s.find(x, 99)` on shorter text, `hash.shake_128(b, -1)`.
+   - **Text with a NUL byte fails with `INVALID` wherever the library gives it to the system**, since C would take the NUL for its end: a path, an environment variable's name or value, a program or its arguments. `File.readAll("real.txt\0.png")` doesn't read `real.txt`. `env.get` of such a name is `MISSING`, and `fs.exists` false.
    - **So does misuse of an object's state or of the program's own setup**: `w.key("a")` outside an object, asking `Args` for an option never declared, or a pool handle from another pool. Declaring a 65th option fails with `FULL`.
    - **A call with arguments that can't fail needs nothing written**: `rng.range(1, 7)` never fails, so it never stops anything, and it needs no `@`.
    - Expected failures, such as a missing file or bad input, have their own codes.
@@ -117,6 +118,7 @@ void errprintln(string text)
 - **They set no status** (DESIGN §4.13), so a bare `println` draws no warning. A failed write is reported on stderr at exit and makes the exit status 1. For code that must check each write, `stdout.write(...)` and `stdout.flush()` fail with `IO`, `NO_SPACE` or `BROKEN_PIPE`.
 - **Writing to stdout after its reader has gone ends the program quietly**, so `BROKEN_PIPE` is only reported for stderr (DESIGN §7.6).
 - **`stdin`, `stdout` and `stderr` are `File` handles** for descriptors 0, 1 and 2, with the methods of §4.1 (Decided), so `File input = stdin;` works.
+- **Descriptors 0, 1 and 2 are never another file's.** A program started without one gets `/dev/null` there, opened so that using it fails as a closed descriptor would, and closing a standard stream does the same. So a file the program opens never takes stdin's handle or print's output, and a `File` that was never opened, whose handle is 0, isn't stdin: using it fails with `BAD_HANDLE`.
 - **Buffering**:
   - stdout is line-buffered on a terminal and block-buffered otherwise. It is C's `stdout`, so C code a program calls writes into the same buffer, in order (DESIGN §12.6);
   - stderr is unbuffered;
@@ -148,7 +150,7 @@ string status.name(u8 code)      // "NOT_FOUND"; the C name ("ESRCH") for errno 
 ```
 string env.get(string name)               // MISSING
 bool env.has(string name)
-void env.set(string name, string value)   // INVALID: name empty or containing '='
+void env.set(string name, string value)   // INVALID: name empty or containing '=', or a NUL in either
 void env.unset(string name)
 EnvIterator env.all()                     // for (EnvVar v : env.all()) { ... v.name ... v.value ... }
 ```
@@ -355,7 +357,7 @@ void File.appendAll(string path, string bytes)
 - **Writes are buffered**, 64 KB at a time, and written when the buffer fills, by `flush`, `sync` and `close`, before a read, a seek or asking the size or position, and at exit, however the program ends. A failed write can show only at one of those. `stdout`'s writes go into C's `stdout` buffer, in order with `print`, and `stderr`'s straight out.
 - **`writeAll` writes a temporary file next to the target, then renames it over the target.**
   - Another process sees the old contents or the new ones, never half a file.
-  - The old file's permissions are kept.
+  - The old file's permissions are kept. The temporary file starts with them, less the umask, so the new contents are never readable by anyone the old ones weren't.
   - A symbolic link is followed, so its target is the file that gets replaced.
 
 ### 4.2 Directories: `Dir`
@@ -411,7 +413,7 @@ bool fs.exists(string path)
 Stat fs.stat(string path)                // NOT_FOUND, PERMISSION; follows symbolic links
 Stat fs.lstat(string path)               // doesn't follow them
 void fs.remove(string path)              // a file, a link or an empty directory; NOT_FOUND, NOT_EMPTY, PERMISSION
-void fs.removeAll(string path)           // recursively, never following links; a missing path is success
+void fs.removeAll(string path)           // recursively, never following links, even one put in a directory's place meanwhile; a missing path is success
 void fs.rename(string from, string to)   // atomic; CROSS_DEVICE across file systems
 void fs.move(string from, string to)     // rename, or copy and remove across file systems
 void fs.copy(string from, string to)     // contents and mode; copy_file_range where it can
@@ -428,6 +430,7 @@ class Stat { i64 size; Timestamp modified; u32 mode; u32 uid; u32 gid; bool isDi
 ```
 
 - **Temporary names are random** (from `getrandom`) and created with `O_EXCL`.
+- **`removeAll` opens each directory from its parent's descriptor, without following a link**, and removes each entry relative to the directory it was read from, so a directory swapped for a link to elsewhere while it runs is never followed (the race behind Rust's CVE-2022-21658).
 - **Removing temporary files is the caller's job**: `defer @_ = fs.remove(tmp);`.
 
 ### 4.5 Paths: `path`
@@ -492,6 +495,7 @@ c.timeout = Duration.seconds(30);    // after that it is killed, and the call fa
 ```
 
 - **Storage**: the arguments and the environment changes share `Command`'s one growable field, as text, so an argument needn't outlive the command. `cwd` and `input` are views, so what they view must outlive it (rule S).
+- **Arguments reach the program exactly as given**, whatever bytes they start with. One that can't, because it holds a NUL byte, or an environment change whose name is empty or holds `=` or a NUL, makes `run`, `output` and `spawn` fail with `INVALID`, as a NUL in the program or `cwd` does.
 - **`spawn` runs it with this program's stdin, stdout and stderr**; `input` and `timeout` are for `run` and `output`.
 
 ```
@@ -499,9 +503,11 @@ Exit c.run()                                    // stdout and stderr inherited
 Exit c.output(u8[..>]& out)                     // stdout appended to out
 Exit c.outputBoth(u8[..>]& out, u8[..>]& errs)  // stdout and stderr captured separately
 Child c.spawn()                                 // runs alongside this program
-Exit ch.wait()
+Exit ch.wait()                                  // BAD_HANDLE once a copy has waited for it
 void ch.kill()                                  // SIGTERM; ch.killNow() sends SIGKILL
 ```
+
+- **A `Child` is a handle** (DESIGN §6.4). Once one copy has waited for it, `wait`, `kill` and `killNow` on any copy fail with `BAD_HANDLE`, as they do for the `Child` a failed `spawn` gives, so none can signal or reap whatever process later gets its number.
 
 Other functions:
 ```

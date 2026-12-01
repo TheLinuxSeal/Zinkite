@@ -6892,3 +6892,277 @@ fn queues_dont_drift() {
         r.stdout
     );
 }
+
+// ---------------------------------------------------------------- security (TODO.md)
+
+/// A scratch directory of its own for one test.
+fn scratch(name: &str) -> std::path::PathBuf {
+    let d = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("made the directory");
+    d
+}
+
+/// Text with a NUL byte is INVALID wherever the library gives it to the system, rather
+/// than cut short there: `real.txt\0.png` doesn't reach `real.txt` (STDLIB §1.3).
+#[test]
+fn text_with_a_nul_is_invalid_where_it_reaches_c() {
+    let d = scratch("nul-text");
+    std::fs::write(d.join("real.txt"), "old\n").unwrap();
+    let r = run(
+        r##"import zink.io.*;
+import zink.os.*;
+
+void main(string[.] args) {
+    string dir = args[0];
+    u8[.] t @read = File.readAll("${dir}/real.txt\u{0}.png");
+    u8 wrote = @File.writeAll("${dir}/real.txt\u{0}.png", "new\n");
+    u8 added = @File.appendAll("${dir}/real.txt\u{0}x", "more\n");
+    File f @opened = File.open("${dir}/real.txt\u{0}x");
+    Stat s @stat = fs.stat("${dir}/real.txt\u{0}x");
+    u8 made = @fs.mkdir("${dir}/new\u{0}x");
+    u8 gone = @fs.removeAll("${dir}/real.txt\u{0}x");
+    u8 copied = @fs.copy("${dir}/real.txt\u{0}x", "${dir}/copy");
+    Dir dd @opendir = Dir.open("${dir}\u{0}x");
+    u8 set = @env.set("ZK\u{0}X", "1");
+    u8 set2 = @env.set("ZK", "a\u{0}b");
+    string v @got = env.get("PATH\u{0}x");
+    u8[.] p @which = process.which("sh\u{0}x");
+    println("${status.name(read)} ${status.name(wrote)} ${status.name(added)} ${status.name(opened)} ${status.name(stat)} ${status.name(made)} ${status.name(gone)} ${status.name(copied)} ${status.name(opendir)}");
+    println("${status.name(set)} ${status.name(set2)} ${status.name(got)} ${status.name(which)} ${fs.exists("${dir}/real.txt\u{0}x")}");
+}
+"##,
+        &[d.to_str().unwrap()],
+    );
+    assert_eq!(
+        (r.stdout.as_str(), r.stderr.as_str()),
+        (
+            "INVALID INVALID INVALID INVALID INVALID INVALID INVALID INVALID INVALID\nINVALID INVALID MISSING INVALID false\n",
+            ""
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.join("real.txt")).unwrap(),
+        "old\n"
+    );
+    assert!(!d.join("copy").exists() && !d.join("new").exists());
+}
+
+/// An argument reaches the program exactly as given, whatever byte it starts with, and one
+/// that can't, or an environment change with a bad name, makes the command INVALID
+/// (STDLIB §5.1).
+#[test]
+fn command_arguments_reach_the_program_as_given() {
+    let r = run(
+        r##"import zink.os.*;
+
+void main() {
+    Command c = new Command("sh");
+    c.args(["-c", "printf '%s|%s|%s\\n' \"\$1\" \"\${INJECTED-unset}\" \"\$#\"", "sh"]);
+    c.arg("\u{1}INJECTED=x");
+    c.arg("\u{2}PATH");
+    u8[..>] out = [];
+    Exit e @err = c.output(out);
+    print("${status.name(err)} ${out[0]} ${out[1:]}");
+    string[.] bads = ["x\u{0}y", ""];
+    for (string bad : bads) {
+        Command n = new Command("true");
+        n.arg(bad);
+        Exit e2 @run = n.run();
+        Child ch @spawned = n.spawn();
+        println("[${status.name(run)} ${status.name(spawned)}]");
+    }
+    Command u = new Command("true");
+    u.unsetEnv("A=B");
+    Command s = new Command("true");
+    s.setEnv("", "x");
+    Command v = new Command("true");
+    v.setEnv("A", "x\u{0}y");
+    Exit eu @ue = u.run();
+    Exit es @se = s.run();
+    Exit ev @ve = v.run();
+    println("${status.name(ue)} ${status.name(se)} ${status.name(ve)}");
+    Command ok = new Command("sh");
+    ok.args(["-c", "echo \"\${ZK_A}|\${ZK_B-unset}\""]);
+    ok.setEnv("ZK_A", "a=b");
+    ok.setEnv("ZK_B", "b");
+    ok.unsetEnv("ZK_B");
+    ok.run();
+}
+"##,
+        &[],
+    );
+    // `$1` is byte 1 then "INJECTED=x", whole; INJECTED stays unset.
+    assert_eq!(
+        r.stdout,
+        "OK 1 INJECTED=x|unset|2\n[INVALID INVALID]\n[OK OK]\nINVALID INVALID INVALID\na=b|unset\n"
+    );
+    assert_eq!(r.stderr, "");
+}
+
+/// A `File` or `Child` that was never opened, or one already closed or waited for, reaches
+/// nothing: not stdin, not the whole process group, not a process that got a reaped
+/// child's number (DESIGN §6.4).
+#[test]
+fn zero_and_stale_handles_reach_nothing() {
+    let r = run(
+        r##"import zink.io.*;
+import zink.os.*;
+
+void main() {
+    File[..>] files = [];
+    File f @range = files[5];
+    u8 closed = @f.close();
+    u8[..>] line = [];
+    u8 read = @stdin.readLine(line);
+    println("file: ${status.name(range)} ${status.name(closed)} ${status.name(read)}");
+
+    Command bad = new Command("/nonexistent/program");
+    Child failed @spawned = bad.spawn();
+    u8 k = @failed.kill();
+    u8 w = @failed.wait();
+    println("failed spawn: ${status.name(spawned)} ${status.name(k)} ${status.name(w)}");
+
+    Command t = new Command("true");
+    Child c = t.spawn();
+    Child copy = c;
+    Exit x = c.wait();
+    u8 k2 = @copy.kill();
+    u8 w2 = @copy.wait();
+    println("waited: ${x.code} ${status.name(k2)} ${status.name(w2)}");
+
+    Command sl = new Command("sleep");
+    sl.arg("10");
+    Child busy = sl.spawn();
+    busy.kill();
+    println("still kills: ${busy.wait().signal}");
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "file: RANGE BAD_HANDLE END\nfailed spawn: NOT_FOUND BAD_HANDLE BAD_HANDLE\nwaited: 0 BAD_HANDLE BAD_HANDLE\nstill kills: 15\n"
+    );
+    assert_eq!((r.stderr.as_str(), r.code), ("", 0));
+}
+
+/// Descriptors 0, 1 and 2 are never another file's: a program started without one, or
+/// that closes a standard stream, keeps what its own files are given, and output to a
+/// closed stdout is still reported (STDLIB §2.1).
+#[test]
+fn standard_descriptors_are_never_another_files() {
+    let d = scratch("std-fds");
+    let exe = build(
+        r##"import zink.io.*;
+
+void main(string[.] args) {
+    println("before");
+    if (args.len > 1) {
+        stdout.close();
+    }
+    File f = File.create(args[0]);
+    f.write("kept\n");
+    f.close();
+    println("after");
+}
+"##,
+    );
+    let sh = |redirect: &str, extra: &str| {
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg(format!("exec \"$0\" \"$1\" {} {}", extra, redirect))
+            .arg(&exe)
+            .arg(d.join("out.txt"))
+            .output()
+            .expect("ran");
+        let file = std::fs::read_to_string(d.join("out.txt")).unwrap_or_default();
+        let _ = std::fs::remove_file(d.join("out.txt"));
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            out.status.code().unwrap_or(-1),
+            file,
+        )
+    };
+    let started_without = |fd: &str| sh(&format!("{}<&-", fd), "");
+    let fine = |out: &str| (out.to_string(), String::new(), 0, "kept\n".to_string());
+    let reported = |out: &str| {
+        let err = "zink: writing the output failed\n".to_string();
+        (out.to_string(), err, 1, "kept\n".to_string())
+    };
+    assert_eq!(started_without("0"), fine("before\nafter\n"));
+    assert_eq!(started_without("1"), reported(""));
+    assert_eq!(started_without("2"), fine("before\nafter\n"));
+    assert_eq!(sh("", "close"), reported("before\n"));
+}
+
+/// fs.removeAll never follows a link, even one put in a directory's place while it runs:
+/// a second thread swaps a subdirectory for a link to a directory outside the tree once
+/// removal has started, and what's outside stays (STDLIB §4.4).
+#[test]
+fn remove_all_never_follows_a_link() {
+    let d = scratch("remove-all");
+    let exe = build(
+        "import zink.io.*;\n\nvoid main(string[.] args) {\n    u8 e = @fs.removeAll(args[0]);\n    println(\"${status.name(e)}\");\n}\n",
+    );
+    // Links, in the tree and as the root, and a deep tree.
+    let out = d.join("outside");
+    std::fs::create_dir_all(out.join("keep")).unwrap();
+    std::fs::write(out.join("keep/precious"), "x").unwrap();
+    let tree = d.join("tree");
+    std::fs::create_dir_all(tree.join("a/b/c")).unwrap();
+    std::fs::write(tree.join("a/b/c/f"), "y").unwrap();
+    std::os::unix::fs::symlink(&out, tree.join("a/linkdir")).unwrap();
+    std::os::unix::fs::symlink(out.join("keep/precious"), tree.join("linkfile")).unwrap();
+    std::os::unix::fs::symlink(&out, d.join("rootlink")).unwrap();
+    let mut deep = d.join("deep");
+    for _ in 0..300 {
+        deep.push("x");
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    for p in ["tree", "rootlink", "deep", "missing"] {
+        let r = exec(&exe, &[d.join(p).to_str().unwrap()]);
+        assert_eq!(r.stdout, "OK\n", "{}", p);
+        assert!(!d.join(p).exists(), "{}", p);
+    }
+    assert_eq!(
+        std::fs::read_to_string(out.join("keep/precious")).unwrap(),
+        "x"
+    );
+    // The race: half of such runs lost files outside with removeAll by path.
+    for round in 0..12 {
+        let t = d.join("race");
+        let _ = std::fs::remove_dir_all(&t);
+        let outside = t.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        for k in 0..20 {
+            std::fs::write(outside.join(format!("f{}", k)), "x").unwrap();
+        }
+        let tree = t.join("tree");
+        std::fs::create_dir_all(tree.join("sub")).unwrap();
+        for k in 0..20 {
+            std::fs::write(tree.join(format!("sub/f{}", k)), "z").unwrap();
+        }
+        for k in 0..400 {
+            std::fs::create_dir_all(tree.join(format!("d{:03}", k))).unwrap();
+            std::fs::write(tree.join(format!("d{:03}/g", k)), "").unwrap();
+        }
+        let tt = tree.clone();
+        let swapper = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_secs(5) {
+                if (0..400).any(|k| !tt.join(format!("d{:03}/g", k)).exists()) {
+                    if std::fs::rename(tt.join("sub"), tt.join("sub.old")).is_ok() {
+                        let _ = std::os::unix::fs::symlink("../outside", tt.join("sub"));
+                    }
+                    return;
+                }
+            }
+        });
+        exec(&exe, &[tree.to_str().unwrap()]);
+        swapper.join().unwrap();
+        let left = std::fs::read_dir(&outside).unwrap().count();
+        assert_eq!(left, 20, "round {round}: files outside were removed");
+    }
+}

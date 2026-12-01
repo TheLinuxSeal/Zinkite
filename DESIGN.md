@@ -723,6 +723,8 @@ defer @_ = cfg.close();         // runs when this block ends, however it ends
 - **A `File` is a handle** (Decided): a slot and a generation number in a table the runtime keeps, with the buffers in the runtime's own memory rather than in the value.
   - Copying a `File` copies the handle.
   - Closing it through one copy makes every copy's operations fail with `status.BAD_HANDLE`, instead of touching a descriptor that has since been reused.
+  - Generations start at 1, so no handle is 0: a `File` that was never opened, whose handle is the zero value, fails with `BAD_HANDLE` rather than being stdin. Descriptors 0, 1 and 2 are never another file's: one the program starts without, or a standard stream it closes, gets `/dev/null` opened so that using it fails as a closed descriptor would (2026-11-30).
+  - A `Child` is a handle the same way: once one copy has waited for it, or for one a failed spawn gives, every copy's `wait` and `kill` fail with `BAD_HANDLE`, so none signals or reaps whatever process later gets its number (`STDLIB.md` §5.1).
 - **Backstop at exit** (Decided): at normal exit, and when the program stops, the runtime flushes and closes every file still open, and reports any failure on stderr. That includes an earlier failed write by `print`, `println`, `errprint` or `errprintln` (§4.13), which also makes the exit status 1 when it would otherwise be 0. A forgotten `close()` keeps a descriptor open until exit, but never loses data silently.
 - **A lint** (Decided) warns when a local `File` may still be open at the end of the scope that opened it, with no `defer` closing it and no store that keeps it.
 - There's no `finalize()` and no `with` statement.
@@ -1551,6 +1553,7 @@ writeBytes(1, msg, (u64) msg.len);
   - parameters: numbers, `bool`, `string` (copied with a NUL), slices of numbers, which pass their pointer only, so a length is its own parameter, writable views (`T[:]&`), which C may write through, and handles;
   - results: numbers, `bool`, handles and `void`.
 - **Handles**: a C struct used through pointers in an imported header, as `FILE` or `SDL_Window`, is a type of its own. It is a value that can be stored, compared, set to and compared with `null`, and passed back to C, but never looked into, so no raw pointer reaches Zinkite code (`STDLIB.md` §10.6).
+- **A `string` with a NUL byte reaches C cut short there**, as C reads it. The library's own calls into the system fail with `INVALID` for such text instead (`STDLIB.md` §1.3), and a binding that takes paths or names should check the same way.
 - **C failures are C's**: a C function never fails by itself, and returns what C returns. `extern.errno()` reads `errno` as a status, since Zinkite's status codes follow errno's (§7.7).
 - **Zinkite names win**: a C function with the name of a Zinkite function or built-in, such as `abs`, is reached through an explicit declaration under another name.
 - **Reading headers needs clang**, which lists what a header declares; the program itself is then built with whichever C compiler §14.2 finds, which includes the headers as written.

@@ -355,6 +355,12 @@ static ZR_UNUSED void *zr_scratch_alloc(size_t sz) {
 
 /* Text for C, which reads it up to a NUL: copied with one onto the scratch stack, for
  * the call (DESIGN §12.6). */
+/* Whether text holds a NUL byte, which C would take for its end: such text is INVALID
+ * wherever the runtime gives it to C, rather than cut short there. */
+static ZR_UNUSED int zr_nul(zr_slice s) {
+    return s.n > 0 && memchr(s.p, 0, (size_t)s.n) != NULL;
+}
+
 static ZR_UNUSED const char *zr_cstr(zr_slice s) {
     char *d = (char *)zr_scratch_alloc((size_t)s.n + 1);
     memcpy(d, s.p, (size_t)s.n);
@@ -1344,6 +1350,10 @@ static pthread_mutex_t zr_env_mu = PTHREAD_MUTEX_INITIALIZER;
 /* A view of the variable's value, which the runtime never frees, even after env.set
  * replaces it; p is NULL when it isn't set. */
 static ZR_UNUSED zr_slice zr_env_get(zr_slice name) {
+    if (zr_nul(name)) {
+        zr_slice none = {NULL, 0};
+        return none;
+    }
     int64_t m = zr_sm();
     ZR_ENV_LOCK();
     const char *v = getenv(zr_cstr(name));
@@ -1353,9 +1363,11 @@ static ZR_UNUSED zr_slice zr_env_get(zr_slice name) {
     return s;
 }
 
-/* INVALID for an empty name or one with '='. glibc keeps the text it replaces. */
+/* INVALID for an empty name, one with '=', or a NUL in either. glibc keeps the text it
+ * replaces. */
 static ZR_UNUSED uint8_t zr_env_set(zr_slice name, zr_slice value, int32_t unset) {
-    if (name.n == 0 || memchr(name.p, '=', (size_t)name.n)) return 22;
+    if (name.n == 0 || memchr(name.p, '=', (size_t)name.n) || zr_nul(name)) return 22;
+    if (!unset && zr_nul(value)) return 22;
     int64_t m = zr_sm();
     const char *n = zr_cstr(name);
     const char *v = unset ? NULL : zr_cstr(value);
@@ -2025,7 +2037,9 @@ static uint8_t zr_errno(void) { return errno > 0 ? zr_errno_status(errno) : (uin
 
 /* Per file descriptor: an input buffer, made on its first read and freed when it's closed,
  * and for a File or a Dir, a generation that each close bumps, so a copy of a closed one
- * can't reach whatever reuses its descriptor (DESIGN §6.4). A Dir keeps its DIR here. */
+ * can't reach whatever reuses its descriptor (DESIGN §6.4). Generations start at 1 and skip
+ * 0, so no handle is 0: a File or Dir that was never opened, which holds 0, isn't stdin.
+ * A Dir keeps its DIR here. */
 typedef struct { uint8_t *b; size_t pos, len; uint32_t gen; uint8_t open; DIR *dir; uint8_t *wb; size_t wn; } zr_inbuf;
 static ZR_TLS zr_inbuf *zr_ins;
 static ZR_TLS int zr_nins;
@@ -2036,6 +2050,7 @@ static zr_inbuf *zr_in_entry(int fd) {
         zr_inbuf *t = (zr_inbuf *)realloc(zr_ins, (size_t)n * sizeof *t);
         if (!t) zr_fail("zink runtime", 0, "out of memory for an input buffer");
         memset(t + zr_nins, 0, (size_t)(n - zr_nins) * sizeof *t);
+        for (int i = zr_nins; i < n; i++) t[i].gen = 1;
         zr_ins = t;
         zr_nins = n;
     }
@@ -2046,6 +2061,30 @@ static zr_inbuf *zr_in(int fd) {
     zr_inbuf *in = zr_in_entry(fd);
     if (!in->b && !(in->b = (uint8_t *)malloc(1 << 16))) zr_fail("zink runtime", 0, "out of memory for an input buffer");
     return in;
+}
+
+/* The next generation for a descriptor's entry, never 0. */
+static void zr_gen_next(zr_inbuf *e) {
+    if (++e->gen == 0) e->gen = 1;
+}
+
+/* A standard stream's descriptor (0, 1 or 2) is never left free, so nothing opened later
+ * gets its number and with it stdin's handle or print's output: in place of closing it,
+ * or when the program starts without it, it gets /dev/null opened the way that fails as a
+ * closed descriptor does, for writing on 0 and for reading on 1 and 2. -1 and errno when
+ * /dev/null can't be opened. */
+static int zr_std_park(int fd) {
+    int nul;
+    do { nul = open("/dev/null", fd == 0 ? O_WRONLY : O_RDONLY); } while (nul < 0 && errno == EINTR);
+    if (nul < 0) return -1;
+    if (nul != fd) {
+        int r;
+        do { r = dup2(nul, fd); } while (r < 0 && errno == EINTR);
+        int e = errno;
+        close(nul);
+        if (r < 0) { errno = e; return -1; }
+    }
+    return 0;
 }
 
 /* A File's handle: its generation, then its descriptor. */
@@ -2131,7 +2170,7 @@ static ZR_UNUSED int64_t zr_io_open(zr_slice path, int32_t how) {
         O_RDONLY, O_WRONLY | O_CREAT | O_TRUNC, O_WRONLY | O_CREAT | O_APPEND,
         O_WRONLY | O_CREAT | O_EXCL, O_RDWR,
     };
-    if (how < 0 || how > 4) { errno = EINVAL; return -1; }
+    if (how < 0 || how > 4 || zr_nul(path)) { errno = EINVAL; return -1; }
     int64_t m = zr_sm();
     const char *p = zr_cstr(path);
     int fd;
@@ -2189,8 +2228,10 @@ static ZR_UNUSED uint8_t zr_io_close(int64_t h) {
     e->b = e->wb = NULL;
     e->pos = e->len = e->wn = 0;
     e->open = 0;
-    e->gen++;
-    uint8_t c = close(fd) < 0 && errno != EINTR ? zr_errno() : 0;
+    zr_gen_next(e);
+    uint8_t c;
+    if (fd < 3) c = zr_std_park(fd) < 0 ? zr_errno() : 0;
+    else c = close(fd) < 0 && errno != EINTR ? zr_errno() : 0;
     return w ? w : c;
 }
 
@@ -2336,8 +2377,11 @@ static ZR_UNUSED uint8_t zr_io_read_path(zr_slice path, zr_vec *v) {
 
 /* File.writeAll: a temporary file next to the target, renamed over it, so another process
  * sees the old contents or the new, never half. A symbolic link is followed, and the old
- * file's permissions are kept. File.appendAll (append = 1) adds to the end instead. */
+ * file's permissions are kept: the temporary file starts with them, less the umask, so
+ * the new contents are never readable by anyone the old ones weren't, and gets them
+ * exactly once written. File.appendAll (append = 1) adds to the end instead. */
 static ZR_UNUSED uint8_t zr_io_write_path(zr_slice path, zr_slice data, int32_t append) {
+    if (zr_nul(path)) return 22;
     if (append) {
         int64_t h = zr_io_open(path, 2);
         if (h < 0) return zr_errno();
@@ -2357,7 +2401,8 @@ static ZR_UNUSED uint8_t zr_io_write_path(zr_slice path, zr_slice data, int32_t 
     snprintf(tmp, tn, "%s.zink-%ld-%llu.tmp", target, (long)getpid(), (unsigned long long)++serial);
     uint8_t s = 0;
     int fd;
-    do { fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666); } while (fd < 0 && errno == EINTR);
+    mode_t start = existed ? (st.st_mode & 0777) : 0666;
+    do { fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, start); } while (fd < 0 && errno == EINTR);
     if (fd < 0) s = zr_errno();
     if (!s) s = zr_write_fd(fd, data);
     if (!s && existed && fchmod(fd, st.st_mode & 07777) < 0) s = zr_errno();
@@ -2374,6 +2419,7 @@ static ZR_UNUSED uint8_t zr_io_write_path(zr_slice path, zr_slice data, int32_t 
 /* What stat or lstat says, into out: size, modified (seconds, nanoseconds), mode, uid,
  * gid, and the kind: 1 a directory, 2 a file, 3 a link, 0 anything else. */
 static ZR_UNUSED uint8_t zr_fs_stat(zr_slice path, int32_t follow, zr_slice out) {
+    if (zr_nul(path)) return 22;
     int64_t m = zr_sm();
     struct stat st;
     int r = follow ? stat(zr_cstr(path), &st) : lstat(zr_cstr(path), &st);
@@ -2394,6 +2440,8 @@ static ZR_UNUSED uint8_t zr_fs_stat(zr_slice path, int32_t follow, zr_slice out)
 /* One file system call on one or two paths: 0 remove, 1 rename, 2 mkdir, 3 chmod,
  * 4 symlink (a is the target), 5 exists. 0, or the error's status; for exists, 0 or 1. */
 static ZR_UNUSED uint8_t zr_fs_op(int32_t op, zr_slice a, zr_slice b, int64_t mode) {
+    /* No such path exists; anything else is INVALID. */
+    if (zr_nul(a) || ((op == 1 || op == 4) && zr_nul(b))) return op == 5 ? 0 : 22;
     int64_t m = zr_sm();
     const char *pa = zr_cstr(a);
     const char *pb = op == 1 || op == 4 ? zr_cstr(b) : NULL;
@@ -2418,6 +2466,7 @@ static ZR_UNUSED uint8_t zr_fs_op(int32_t op, zr_slice a, zr_slice b, int64_t mo
 
 /* Appends a link's target, or the working directory (`what` 1), to v. */
 static ZR_UNUSED uint8_t zr_fs_read_into(zr_slice path, zr_vec *v, int32_t what) {
+    if (what != 1 && zr_nul(path)) return 22;
     int64_t m = zr_sm();
     char *dst = (char *)v->p + v->n;
     ssize_t r;
@@ -2440,9 +2489,114 @@ static ZR_UNUSED uint8_t zr_fs_read_into(zr_slice path, zr_vec *v, int32_t what)
     return 0;
 }
 
+/* fs.removeAll: the tree at `root`, never following a link. Each directory is opened
+ * from its parent's descriptor with O_NOFOLLOW, and each entry removed relative to the
+ * directory it was read from, so one swapped for a link while this runs is never followed
+ * (the race other languages' remove-all had, as Rust's CVE-2022-21658). A stack of the
+ * open directories, one per level, so depth costs descriptors rather than C stack. A
+ * missing root is success; otherwise the first error other than NOT_FOUND. */
+static ZR_UNUSED uint8_t zr_fs_remove_tree(zr_slice root) {
+    if (zr_nul(root)) return 22;
+    int64_t m = zr_sm();
+    const char *p = zr_cstr(root);
+    struct stat st;
+    uint8_t s = 0;
+    if (lstat(p, &st) < 0) {
+        s = errno == ENOENT ? 0 : zr_errno();
+    } else if (!S_ISDIR(st.st_mode)) {
+        s = unlink(p) < 0 && errno != ENOENT ? zr_errno() : 0;
+    } else {
+        int fd;
+        do { fd = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); } while (fd < 0 && errno == EINTR);
+        DIR **dirs = NULL;
+        char **names = NULL;
+        int64_t n = 0, cap = 0;
+        if (fd < 0) s = errno == ENOENT ? 0 : zr_errno();
+        else {
+            /* Each level: its DIR, and its name in the level above (the root's is unused). */
+            cap = 16;
+            dirs = (DIR **)malloc((size_t)cap * sizeof *dirs);
+            names = (char **)malloc((size_t)cap * sizeof *names);
+            DIR *d = dirs ? fdopendir(fd) : NULL;
+            if (!dirs || !names || !d) {
+                s = zr_errno();
+                if (!d) close(fd);
+            } else {
+                dirs[0] = d;
+                names[0] = NULL;
+                n = 1;
+            }
+        }
+        while (n > 0 && !s) {
+            DIR *d = dirs[n - 1];
+            int dfd = dirfd(d);
+            errno = 0;
+            struct dirent *e = readdir(d);
+            if (!e) {
+                if (errno) { s = zr_errno(); break; }
+                /* Done with this one: close it, then remove it from its parent. */
+                closedir(d);
+                n--;
+                if (n > 0) {
+                    if (unlinkat(dirfd(dirs[n - 1]), names[n], AT_REMOVEDIR) < 0 && errno != ENOENT) s = zr_errno();
+                    free(names[n]);
+                }
+                continue;
+            }
+            const char *name = e->d_name;
+            if (name[0] == '.' && (!name[1] || (name[1] == '.' && !name[2]))) continue;
+            /* A directory is opened, without following a link; anything else, or what
+             * stopped being a directory, is unlinked. */
+            int sub = -1;
+            if (e->d_type == DT_DIR || e->d_type == DT_UNKNOWN) {
+                do { sub = openat(dfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); } while (sub < 0 && errno == EINTR);
+                if (sub < 0 && errno != ENOTDIR && errno != ELOOP) {
+                    if (errno != ENOENT) s = zr_errno();
+                    continue;
+                }
+            }
+            if (sub < 0) {
+                if (unlinkat(dfd, name, 0) < 0 && errno != ENOENT) s = zr_errno();
+                continue;
+            }
+            if (n == cap) {
+                int64_t c2 = cap * 2;
+                DIR **nd = (DIR **)realloc(dirs, (size_t)c2 * sizeof *dirs);
+                if (nd) dirs = nd;
+                char **nn = nd ? (char **)realloc(names, (size_t)c2 * sizeof *names) : NULL;
+                if (nn) names = nn;
+                if (!nd || !nn) { close(sub); s = 12; break; }
+                cap = c2;
+            }
+            DIR *sd = fdopendir(sub);
+            char *copy = sd ? strdup(name) : NULL;
+            if (!sd || !copy) {
+                s = zr_errno();
+                if (sd) closedir(sd); else close(sub);
+                break;
+            }
+            dirs[n] = sd;
+            names[n] = copy;
+            n++;
+        }
+        /* On an error, what's left open is closed. */
+        while (n > 0) {
+            closedir(dirs[--n]);
+            if (n > 0) free(names[n]);
+        }
+        free(dirs);
+        free(names);
+        /* The root, by its path: rmdir doesn't follow a link put in its place. */
+        if (!s && rmdir(p) < 0 && errno != ENOENT) s = zr_errno();
+    }
+    zr_sr(m);
+    return s;
+}
+
 /* fs.copy: the contents and the mode, with copy_file_range where the kernel can, and read
  * and write where it can't. IS_DIRECTORY for a directory. */
 static ZR_UNUSED uint8_t zr_fs_copy(zr_slice from, zr_slice to) {
+    if (zr_nul(from) || zr_nul(to)) return 22;
     int64_t m = zr_sm();
     const char *pf = zr_cstr(from), *pt = zr_cstr(to);
     uint8_t s = 0;
@@ -2551,6 +2705,7 @@ static ZR_UNUSED int64_t zr_fs_temp(zr_vec *path, int32_t dir) {
 /* zink.io's C layer: Dir (STDLIB §4.2). Its handle names the directory's descriptor, with
  * a generation, as a File's does. -1 and errno when it can't be opened. */
 static ZR_UNUSED int64_t zr_dir_open(zr_slice path) {
+    if (zr_nul(path)) { errno = EINVAL; return -1; }
     int64_t m = zr_sm();
     DIR *d = opendir(zr_cstr(path));
     int e = errno;
@@ -2599,12 +2754,13 @@ static ZR_UNUSED uint8_t zr_dir_close(int64_t h) {
     DIR *d = e->dir;
     e->dir = NULL;
     e->open = 0;
-    e->gen++;
+    zr_gen_next(e);
     return closedir(d) < 0 ? zr_errno() : 0;
 }
 
 /* The device and inode of what path names, following links, for fs.walk's loop check. */
 static ZR_UNUSED uint8_t zr_fs_ident(zr_slice path, zr_slice out) {
+    if (zr_nul(path)) return 22;
     int64_t m = zr_sm();
     struct stat st;
     int r = stat(zr_cstr(path), &st);
@@ -2618,6 +2774,7 @@ static ZR_UNUSED uint8_t zr_fs_ident(zr_slice path, zr_slice out) {
 }
 
 static ZR_UNUSED uint8_t zr_fs_chdir(zr_slice path) {
+    if (zr_nul(path)) return 22;
     int64_t m = zr_sm();
     int r = chdir(zr_cstr(path));
     zr_sr(m);
@@ -2637,6 +2794,17 @@ static int zr_pipe(int p[2]) {
 }
 
 /* A list of strings as NULL-terminated C strings, on the scratch stack. */
+/* Whether a program's arguments, environment changes or working directory can't reach it
+ * as they are: a NUL in any of them, or a change with no name. */
+static int zr_proc_bad(zr_slice argv, zr_slice envs, zr_slice cwd) {
+    zr_slice *a = (zr_slice *)argv.p, *e = (zr_slice *)envs.p;
+    for (int64_t i = 0; i < argv.n; i++)
+        if (zr_nul(a[i])) return 1;
+    for (int64_t i = 0; i < envs.n; i++)
+        if (zr_nul(e[i]) || e[i].n == 0 || *(const char *)e[i].p == '=') return 1;
+    return zr_nul(cwd);
+}
+
 static char **zr_proc_strings(zr_slice list) {
     zr_slice *items = (zr_slice *)list.p;
     char **v = (char **)zr_scratch_alloc((size_t)(list.n + 1) * sizeof(char *));
@@ -2718,6 +2886,7 @@ static void zr_proc_exit(int ws, zr_slice result) {
  * nonzero only when it couldn't be started, or for TIMEOUT. */
 static ZR_UNUSED uint8_t zr_proc_run(zr_slice argv, zr_slice envs, zr_slice cwd, zr_slice input, int32_t feed,
                                      zr_vec *out, zr_vec *err, int32_t capture, int64_t timeout, zr_slice result) {
+    if (zr_proc_bad(argv, envs, cwd)) return 22;
     int64_t m = zr_sm();
     char **av = zr_proc_strings(argv);
     char **ev = envs.n ? zr_proc_env(envs) : NULL;
@@ -2798,9 +2967,46 @@ static ZR_UNUSED uint8_t zr_proc_run(zr_slice argv, zr_slice envs, zr_slice cwd,
     return st;
 }
 
+/* The children spawn started and wait hasn't reaped. A Child's pid is good only while
+ * it's here, so one never started (pid 0, which kill would take for the whole process
+ * group) or already waited for (whose pid another process may get) fails with BAD_HANDLE,
+ * as a closed File does (DESIGN §6.4). A child is reaped only under the lock, so its pid
+ * stays its own, a zombie's, while kill holds it. */
+static pid_t *zr_kids;
+static int64_t zr_nkids, zr_capkids;
+#ifdef ZR_THREADS
+static pthread_mutex_t zr_kids_mu = PTHREAD_MUTEX_INITIALIZER;
+#define ZR_KIDS_LOCK() pthread_mutex_lock(&zr_kids_mu)
+#define ZR_KIDS_UNLOCK() pthread_mutex_unlock(&zr_kids_mu)
+#else
+#define ZR_KIDS_LOCK() ((void)0)
+#define ZR_KIDS_UNLOCK() ((void)0)
+#endif
+
+/* Its index in zr_kids, or -1; under the lock. */
+static int64_t zr_kid_at(int64_t pid) {
+    for (int64_t i = 0; i < zr_nkids; i++)
+        if (zr_kids[i] == (pid_t)pid) return i;
+    return -1;
+}
+
+static void zr_kid_add(pid_t pid) {
+    ZR_KIDS_LOCK();
+    if (zr_nkids == zr_capkids) {
+        int64_t n = zr_capkids ? zr_capkids * 2 : 16;
+        pid_t *t = (pid_t *)realloc(zr_kids, (size_t)n * sizeof *t);
+        if (!t) zr_fail("zink runtime", 0, "out of memory for the table of children");
+        zr_kids = t;
+        zr_capkids = n;
+    }
+    zr_kids[zr_nkids++] = pid;
+    ZR_KIDS_UNLOCK();
+}
+
 /* Starts a program alongside this one, with this program's stdin, stdout and stderr. Its
  * pid, or -1 and errno. */
 static ZR_UNUSED int64_t zr_proc_spawn(zr_slice argv, zr_slice envs, zr_slice cwd) {
+    if (zr_proc_bad(argv, envs, cwd)) { errno = EINVAL; return -1; }
     int64_t m = zr_sm();
     char **av = zr_proc_strings(argv);
     char **ev = envs.n ? zr_proc_env(envs) : NULL;
@@ -2808,24 +3014,51 @@ static ZR_UNUSED int64_t zr_proc_spawn(zr_slice argv, zr_slice envs, zr_slice cw
     int r = zr_proc_start(&pid, av, ev, cwd.n ? zr_cstr(cwd) : NULL, -1, -1, -1);
     zr_sr(m);
     if (r) { errno = r; return -1; }
+    zr_kid_add(pid);
     return pid;
 }
 
+/* Waits for the child to end without reaping it, then reaps it under the lock: BAD_HANDLE
+ * for one that isn't a child spawn started, or that was waited for already. */
 static ZR_UNUSED uint8_t zr_proc_wait(int64_t pid, zr_slice result) {
+    ZR_KIDS_LOCK();
+    int64_t k = pid > 0 ? zr_kid_at(pid) : -1;
+    ZR_KIDS_UNLOCK();
+    if (k < 0) return 9;
+    siginfo_t si;
+    int r;
+    do { r = waitid(P_PID, (id_t)pid, &si, WEXITED | WNOWAIT); } while (r < 0 && errno == EINTR);
+    if (r < 0) return zr_errno();
+    ZR_KIDS_LOCK();
+    k = zr_kid_at(pid);
+    if (k < 0) {
+        /* Another copy of the Child waited for it meanwhile. */
+        ZR_KIDS_UNLOCK();
+        return 9;
+    }
     int ws;
     pid_t w;
     do { w = waitpid((pid_t)pid, &ws, 0); } while (w < 0 && errno == EINTR);
+    if (w > 0) zr_kids[k] = zr_kids[--zr_nkids];
+    ZR_KIDS_UNLOCK();
     if (w < 0) return zr_errno();
     zr_proc_exit(ws, result);
     return 0;
 }
 
+/* BAD_HANDLE, without a signal, for a pid that isn't a child spawn started and wait
+ * hasn't reaped. */
 static ZR_UNUSED uint8_t zr_proc_kill(int64_t pid, int32_t sig) {
-    return kill((pid_t)pid, sig) < 0 ? zr_errno() : 0;
+    ZR_KIDS_LOCK();
+    uint8_t s = pid > 0 && zr_kid_at(pid) >= 0 ? (kill((pid_t)pid, sig) < 0 ? zr_errno() : 0) : 9;
+    ZR_KIDS_UNLOCK();
+    return s;
 }
 
 /* Replaces this process; returns only on failure. */
 static ZR_UNUSED uint8_t zr_proc_exec(zr_slice argv) {
+    zr_slice none = {NULL, 0};
+    if (zr_proc_bad(argv, none, none)) return 22;
     char **av = zr_proc_strings(argv);
     zr_flush();
     fflush(stderr);
@@ -2845,6 +3078,7 @@ static ZR_UNUSED zr_slice zr_proc_name(void) {
 /* Appends the path PATH finds for `prog` (or `prog` itself when it has a '/') to out,
  * when that's an executable file; NOT_FOUND otherwise. */
 static ZR_UNUSED uint8_t zr_proc_which(zr_slice prog, zr_vec *out) {
+    if (zr_nul(prog)) return 22;
     int64_t m = zr_sm();
     const char *p = zr_cstr(prog);
     uint8_t st = 2;
@@ -3237,6 +3471,16 @@ static void zr_status_tables(void) {
 }
 
 static ZR_UNUSED void zr_start(int argc, char **argv) {
+    /* Before anything is opened: a standard descriptor the program started without gets
+     * /dev/null, failing as a closed one would (zr_std_park). */
+    for (int fd = 0; fd < 3; fd++) {
+        if (fcntl(fd, F_GETFD) < 0 && errno == EBADF && zr_std_park(fd) < 0) {
+            static const char msg[] = "zink: a standard descriptor is closed, and /dev/null can't be opened in its place\n";
+            ssize_t r = write(2, msg, sizeof msg - 1);
+            (void)r;
+            _exit(1);
+        }
+    }
     signal(SIGPIPE, SIG_IGN);
     zr_status_tables();
     /* glibc ignores the size unless it's given the buffer too. */
