@@ -24,7 +24,7 @@
 | `zink.data` | the shared parsed tree: `Node`, `Value`, `Entry`, `Kind`, `ParseError`, `Parser`, `DataWriter`; `TreeBuilder` later | v1 | 9.2, 9.7 |
 | `zink.json` | `JsonParser`, `JsonReader`, `JsonEvent`, `JsonToken`, `JsonWriter`, `json`; JSON5 later | v1 | 9.3, 9.4 |
 | `zink.toml` | `TomlParser`, `toml` | later | 9.5 |
-| `zink.config` | `config`: compiling configs of the config language and reading their compiled data (`CONFIG.md` §7.2); all built except functions in templates (`CONFIG.md` §4.5) | later | — |
+| `zink.config` | `config`: compiling configs of the config language and reading their compiled data (`CONFIG.md` §7.2); all built; the `zink config` command comes next | later | — |
 | `zink.yaml` | `YamlParser`, `yaml` | later | 9.6 |
 | `zink.glob`, `zink.regex` | `glob`, `Regex` | later | 9.9 |
 | `zink.thread` | `thread`, `Worker`, and the built-in `queue<T>` | v1 | 10.3 |

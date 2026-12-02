@@ -29,6 +29,9 @@ class Templates {
         if (sy.problems.len == 0) {
             assignments(sy, sc, ev, chk, 0, 0, 1);
         }
+        if (sy.problems.len == 0) {
+            functions(sy, sc, ev);
+        }
         ev.stack.clear();
         if (sy.problems.len > 0) {
             return;
@@ -78,6 +81,7 @@ class Templates {
         if (sy.problems.len > 0) {
             return;
         }
+        export(sy, sc, ev);
         write(sc, out);
     }
 
@@ -216,6 +220,8 @@ class Templates {
                 setting(sy, sc, ev, c, from, to);
             } else if (a.kind == AK.OBJ_DECL) {
                 object(sy, sc, ev, chk, c, from, to, true);
+            } else if (a.kind == AK.FUNC_DECL && block != 0) {
+                sy.problemAt(a.line, a.column, "functions are declared at the top of a template, not in an object");
             } else if (a.kind == AK.ENUM_DECL && block != 0) {
                 sy.problemAt(a.line, a.column, "enums are declared at the top of a template, not in an object");
             } else if (a.kind == AK.TEMPLATE) {
@@ -664,6 +670,146 @@ class Templates {
         }
     }
 
+    // ---------------------------------------------------------------- functions
+
+    // A template's functions, checked before any runs (CONFIG.md §4.5): declared once each,
+    // with types that exist, calling only functions that exist, and none calling itself,
+    // directly or through others, so every call ends.
+    static void functions(Syntax& sy, Schema& sc, Ev& ev) {
+        i64[..>] fns = [];
+        i64 c = sy.nodes[0].first;
+        while (c >= 0) {
+            ANode a = sy.nodes[c];
+            if (a.kind == AK.FUNC_DECL) {
+                for (i64 f : fns) {
+                    if (sy.nodes[f].text == a.text) {
+                        sy.problemAt(a.line, a.column, "`${a.text}` is declared twice");
+                    }
+                }
+                fns +> c;
+                i64 t = a.first;
+                while (t >= 0) {
+                    ANode ta = sy.nodes[t];
+                    ANode ty = ta.kind == AK.PARAM ? sy.nodes[ta.first] : ta;
+                    if (ta.kind == AK.TYPE || ta.kind == AK.PARAM) {
+                        (u8 letter, i64 _) = typeOf(sc, ty.text);
+                        if (letter == 0) {
+                            sy.problemAt(ty.line, ty.column, "`${ty.text}` isn't a type: the types are Zinkite's number types, `bool`, `string` and the template's enums");
+                        }
+                    }
+                    t = ta.next;
+                }
+                calls(sy, ev, c);
+            }
+            c = a.next;
+        }
+        if (sy.problems.len > 0) {
+            return;
+        }
+        // A function is done once every function it calls is; those never done call
+        // themselves, or call one that does.
+        bool[..>] done = [];
+        for (i64 f : fns) {
+            done +> false;
+        }
+        bool progress = true;
+        while (progress) {
+            progress = false;
+            for (i64 i = 0; i < fns.len; i++) {
+                if (!done[i] && calleesDone(sy, fns[i], fns, done)) {
+                    done[i] = true;
+                    progress = true;
+                }
+            }
+        }
+        for (i64 i = 0; i < fns.len; i++) {
+            if (!done[i]) {
+                ANode a = sy.nodes[fns[i]];
+                sy.problemAt(a.line, a.column, "`${a.text}` calls itself, or calls a function that does, so a call might never end (CONFIG.md §4.5)");
+            }
+        }
+    }
+
+    // A problem for each call in n to a function that doesn't exist.
+    static void calls(Syntax& sy, Ev& ev, i64 n) {
+        ANode a = sy.nodes[n];
+        if (a.kind == AK.CALL && ev.function(sy, a.text) < 0) {
+            sy.problemAt(a.line, a.column, "there's no function called `${a.text}`");
+        }
+        i64 c = a.first;
+        while (c >= 0) {
+            calls(sy, ev, c);
+            c = sy.nodes[c].next;
+        }
+    }
+
+    static bool calleesDone(Syntax& sy, i64 n, i64[:] fns, bool[:] done) {
+        ANode a = sy.nodes[n];
+        if (a.kind == AK.CALL) {
+            for (i64 i = 0; i < fns.len; i++) {
+                if (sy.nodes[fns[i]].text == a.text && !done[i]) {
+                    return false;
+                }
+            }
+        }
+        i64 c = a.first;
+        while (c >= 0) {
+            if (!calleesDone(sy, c, fns, done)) {
+                return false;
+            }
+            c = sy.nodes[c].next;
+        }
+        return true;
+    }
+
+    // Marks in `out` every function n calls, and those they call.
+    static void reach(Syntax& sy, Ev& ev, i64 n, i64[:] fns, bool[:]& out) {
+        ANode a = sy.nodes[n];
+        if (a.kind == AK.CALL) {
+            for (i64 i = 0; i < fns.len; i++) {
+                if (sy.nodes[fns[i]].text == a.text && !out[i]) {
+                    out[i] = true;
+                    reach(sy, ev, fns[i], fns, out);
+                }
+            }
+        }
+        i64 c = a.first;
+        while (c >= 0) {
+            reach(sy, ev, c, fns, out);
+            c = sy.nodes[c].next;
+        }
+    }
+
+    // The public functions, and the local ones they call, printed for the compiled template
+    // (CONFIG.md §7.3). A function marked neither is local.
+    static void export(Syntax& sy, Schema& sc, Ev& ev) {
+        i64[..>] fns = [];
+        bool[..>] out = [];
+        i64 c = sy.nodes[0].first;
+        while (c >= 0) {
+            if (sy.nodes[c].kind == AK.FUNC_DECL) {
+                fns +> c;
+                out +> sy.nodes[c].pub;
+            }
+            c = sy.nodes[c].next;
+        }
+        for (i64 i = 0; i < fns.len; i++) {
+            if (sy.nodes[fns[i]].pub) {
+                reach(sy, ev, fns[i], fns, out);
+            }
+        }
+        for (i64 i = 0; i < fns.len; i++) {
+            if (!out[i]) {
+                continue;
+            }
+            u8[..>] src = [];
+            Printer.function(sy, sc, ev, fns[i], src);
+            i64 at = sc.text.len;
+            Text.quote(src, sc.text);
+            sc.funcs +> new FuncDef(sy.nodes[fns[i]].text, sy.nodes[fns[i]].pub, sc.text[at:sc.text.len]);
+        }
+    }
+
     // ---------------------------------------------------------------- the compiled template
 
     static void write(Schema& sc, u8[..>]& out) {
@@ -680,6 +826,16 @@ class Templates {
                 }
                 out.append(sc.enumValues[d.start + k]);
             }
+        }
+        for (FuncDef f : sc.funcs) {
+            begin(w, out);
+            out +> 'm';
+            if (f.pub) {
+                out +> '$';
+            }
+            out.append(f.name);
+            out +> '=';
+            out.append(f.source);
         }
         children(sc, 0, w, out);
     }

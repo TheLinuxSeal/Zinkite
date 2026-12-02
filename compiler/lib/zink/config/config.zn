@@ -65,10 +65,44 @@ public class config {
             errors.append("the compiled template is malformed\n");
             return #status.INVALID;
         }
+        // The template's functions, each `T name(...) { ... }` again, its name put back.
+        u8[..>] fns = [];
+        for (FuncDef f : sc.funcs) {
+            u8[..>] one = [];
+            u8 bad = @Text.unquote(f.source, one);
+            i64 open @missing = one.find("(");
+            if (bad != 0 || missing != 0) {
+                errors.append("the compiled template's function `${f.name}` is malformed\n");
+                return #status.INVALID;
+            }
+            fns.append(one[0:open]);
+            fns +> ' ';
+            fns.append(f.name);
+            fns.append(one[open:one.len]);
+            fns +> 10;
+        }
         Syntax sy = new Syntax();
         sy.parse(src);
         Ev ev = new Ev();
         ev.vnodes +> new VNode("", 0, 0);
+        if (sy.problems.len == 0 && fns.len > 0) {
+            ev.fnBlock = sy.parseFunctions(fns);
+            ev.remote = true;
+            if (sy.problems.len > 0) {
+                Problem p = sy.problems[0];
+                errors.append("the compiled template's functions are malformed: ${sy.messages[p.start:p.end]}\n");
+                return #status.INVALID;
+            }
+            i64 c = sy.nodes[ev.fnBlock].first;
+            while (c >= 0) {
+                for (FuncDef f : sc.funcs) {
+                    if (f.name == sy.nodes[c].text) {
+                        sy.nodes[c].pub = f.pub;
+                    }
+                }
+                c = sy.nodes[c].next;
+            }
+        }
         if (sy.problems.len == 0) {
             i64 c = sy.nodes[0].first;
             while (c >= 0) {

@@ -8854,3 +8854,107 @@ void main() {
         "2000 templates and 2000 configs: none crashed, and each one that compiled read back\n"
     );
 }
+
+/// zink.config, stage 3: functions (CONFIG.md §4.5, §7.3). §2's example with its functions;
+/// loops, `switch`, `+=`, indexing and `.len`; a public function and the local one it calls
+/// carried by the compiled template, with the local values they read written in, and run by
+/// a config to the same results the template gets; errors in them put at the config's call;
+/// and a template's calls that loop, and its `while`, refused.
+#[test]
+fn config_functions_run_in_templates_and_configs() {
+    let r = run(
+        r##"import zink.config.*;
+import zink.data.*;
+import zink.io.*;
+import zink.json.*;
+
+// Writes a file into dir.
+void put(string dir, string name, string text) {
+    u8[..>] p = [];
+    p.append(dir);
+    p +> '/';
+    p.append(name);
+    @_ = File.writeAll(p, text);
+}
+
+// Compiles a template, and a config against it; prints the compiled template, the config
+// read back as JSON, or the errors, with dir taken out of their paths.
+void run(string dir, string template, string cfg) {
+    u8[..>] tp = [];
+    tp.append("${dir}/${template}");
+    u8[..>] cp = [];
+    cp.append("${dir}/${cfg}");
+    u8[..>] errors = [];
+    u8[.] tpl @bad = config.compileTemplate(tp, errors);
+    if (bad != 0) {
+        print(errors.replaceAll("${dir}/", ""));
+        return;
+    }
+    println(tpl[16:tpl.len]);
+    u8[..>] data = [];
+    u8 st = @config.compile(cp, tpl, data, errors);
+    if (st != 0) {
+        print(errors.replaceAll("${dir}/", ""));
+        return;
+    }
+    u8[..>] strings = [];
+    Node[..>] tree = [];
+    Value v @rb = config.read(tpl, data, tree, strings);
+    u8[..>] out = [];
+    @_ = json.write(out, v, 0);
+    println("${data.len} bytes: ${out}");
+}
+
+void main() {
+    u8[..>] dir = [];
+    fs.tempDir(dir);
+    put(dir, "fn.zt", "// §2's template, with its functions.\nlocal string profile_prefix = \"Profile \";\n\nlocal string addStrings(string a, string b) {\n    return \"\${a}\${b}\";\n}\n\npublic string addStringsButPublic(string a, string b) {\n    return \"\${a}\${b}\";\n}\n\nu32 max_mem_mb;\nobj profiles.[small, medium, max] = {\n    u8 render_distance;\n    u8 graphics_level = 0;\n}\nstring profiles.small.name = addStrings(profile_prefix, \"Small\");\nstring profiles.medium.name = \"\${profile_prefix}Medium\";\nstring profiles.max.name = \"\${profile_prefix}Max\";\n");
+    put(dir, "fn.zc", "template \"fn.zt\";\n\nmax_mem_mb = 2048;\nprofiles.small = {\n    render_distance = 16;\n}\nprofiles.medium.render_distance = 32;\nprofiles.max = {\n    render_distance = 64;\n    name = addStringsButPublic(\"Largest \", \"Render Dist\");\n}\n");
+    put(dir, "fn2.zt", "enum string quality {\"low\", \"medium\", \"high\"}\nlocal u32[] steps = [1, 2, 4, 8, 16];\nlocal string unit = \"MiB\";\npublic u32 scale = 3;\n\n// The smallest step at least n, or the largest.\nlocal u32 roundUp(u32 n) {\n    for (u32 s : steps) {\n        if (s >= n) {\n            return s;\n        }\n    }\n    return steps[steps.len - 1];\n}\n\npublic string describe(u32 mb, quality q) {\n    u32 total = 0;\n    for (u32 s : steps) {\n        total += s;\n    }\n    string word = \"\";\n    switch (q) {\n        case \"low\" => {\n            word = \"small\";\n        }\n        case \"medium\", \"high\" => {\n            word = mb > 1000 ? \"large\" : \"medium\";\n        }\n    }\n    u32 r = roundUp(mb / scale);\n    return \"\${word} \${mb}\${unit}, step \${r}, total \${total}, \${unit.len} letters\";\n}\n\nlocal u32 mem = 2048;\nlocal quality q = \"high\";\nstring label = describe(mem, q);\nstring other;\n");
+    put(dir, "fn3.zc", "other = describe(9 * 100, \"low\");\nlabel = describe(4, \"medium\");\n");
+    put(dir, "same.zc", "other = describe(9 * 100, \"low\");\nlabel = describe(2048, \"high\");\n");
+    put(dir, "pub.zt", "public u8 pick(u8[] xs, u8 i) { return helper(xs, i); }\nlocal u8 helper(u8[] xs, u8 i) { return xs[i]; }\nu8 a;\nu8 b;\n");
+    put(dir, "pub.zc", "a = pick([1, 2, 3], 1);\nb = pick([1, 2], 7);\n");
+    put(dir, "pub2.zc", "a = 1;\nb = secret(1);\n");
+    put(dir, "loops.zt", "local u8 f(u8 x) { return g(x); }\nlocal u8 g(u8 x) { return f(x); }\n");
+    put(dir, "while.zt", "local u8 w(u8 x) { while (true) { } return x; }\n");
+    put(dir, "empty.zc", "");
+    run(dir, "fn.zt", "fn.zc");
+    run(dir, "fn2.zt", "fn3.zc");
+    run(dir, "fn2.zt", "same.zc");
+    run(dir, "pub.zt", "pub.zc");
+    run(dir, "pub.zt", "pub2.zc");
+    run(dir, "loops.zt", "empty.zc");
+    run(dir, "while.zt", "empty.zc");
+    @_ = fs.removeAll(dir);
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "m$addStringsButPublic=\"string(string a,string b){return\\\"\\${a}\\${b}\\\";}\";Imax_mem_mb;oprofiles>osmall,medium,max>Brender_distance;Bgraphics_level=0<osmall>tname=\"Profile Small\"<omedium>tname=\"Profile Medium\"<omax>tname=\"Profile Max\"\n\
+         75 bytes: {\"max_mem_mb\":2048,\"profiles\":{\"small\":{\"render_distance\":16,\"graphics_level\":0,\"name\":\"Profile Small\"},\"medium\":{\"render_distance\":32,\"graphics_level\":0,\"name\":\"Profile Medium\"},\"max\":{\"render_distance\":64,\"graphics_level\":0,\"name\":\"Largest Render Dist\"}}}\n\
+         t|quality=\"low\",\"medium\",\"high\";mroundUp=\"u32(u32 n){for(u32 s:[1,2,4,8,16]){if(s>=n){return s;}}return[1,2,4,8,16][5-1];}\";m$describe=\"string(u32 mb,quality q){u32 total=0;for(u32 s:[1,2,4,8,16]){total+=s;}string word=\\\"\\\";switch(q){case\\\"low\\\"=>{word=\\\"small\\\";}case\\\"medium\\\",\\\"high\\\"=>{word=mb>1000?\\\"large\\\":\\\"medium\\\";}}u32 r=roundUp(mb/scale);return\\\"\\${word} \\${mb}\\${\\\"MiB\\\"}, step \\${r}, total \\${total}, \\${3} letters\\\";}\";I$scale=3;tlabel=\"large 2048MiB, step 16, total 31, 3 letters\";tother\n\
+         101 bytes: {\"label\":\"medium 4MiB, step 1, total 31, 3 letters\",\"other\":\"small 900MiB, step 16, total 31, 3 letters\"}\n\
+         t|quality=\"low\",\"medium\",\"high\";mroundUp=\"u32(u32 n){for(u32 s:[1,2,4,8,16]){if(s>=n){return s;}}return[1,2,4,8,16][5-1];}\";m$describe=\"string(u32 mb,quality q){u32 total=0;for(u32 s:[1,2,4,8,16]){total+=s;}string word=\\\"\\\";switch(q){case\\\"low\\\"=>{word=\\\"small\\\";}case\\\"medium\\\",\\\"high\\\"=>{word=mb>1000?\\\"large\\\":\\\"medium\\\";}}u32 r=roundUp(mb/scale);return\\\"\\${word} \\${mb}\\${\\\"MiB\\\"}, step \\${r}, total \\${total}, \\${3} letters\\\";}\";I$scale=3;tlabel=\"large 2048MiB, step 16, total 31, 3 letters\";tother\n\
+         104 bytes: {\"label\":\"large 2048MiB, step 16, total 31, 3 letters\",\"other\":\"small 900MiB, step 16, total 31, 3 letters\"}\n\
+         m$pick=\"u8(u8[]xs,u8 i){return helper(xs,i);}\";mhelper=\"u8(u8[]xs,u8 i){return xs[i];}\";Ba;Bb\n\
+         pub.zc:2:5: error: in `pick`: the index 7 is out of range for a length of 2\n\
+         \x20   b = pick([1, 2], 7);\n\
+         \x20       ^\n\
+         m$pick=\"u8(u8[]xs,u8 i){return helper(xs,i);}\";mhelper=\"u8(u8[]xs,u8 i){return xs[i];}\";Ba;Bb\n\
+         pub2.zc:2:5: error: the template has no public function called `secret`\n\
+         \x20   b = secret(1);\n\
+         \x20       ^\n\
+         loops.zt:1:1: error: `f` calls itself, or calls a function that does, so a call might never end (CONFIG.md §4.5)\n\
+         \x20   local u8 f(u8 x) { return g(x); }\n\
+         \x20   ^\n\
+         loops.zt:2:1: error: `g` calls itself, or calls a function that does, so a call might never end (CONFIG.md §4.5)\n\
+         \x20   local u8 g(u8 x) { return f(x); }\n\
+         \x20   ^\n\
+         while.zt:1:20: error: a config function has no `while` or `do`, which might never end; go over an array's elements with `for (T x : xs)` (CONFIG.md §4.5)\n\
+         \x20   local u8 w(u8 x) { while (true) { } return x; }\n\
+         \x20                      ^\n"
+    );
+}

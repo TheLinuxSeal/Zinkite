@@ -26,7 +26,7 @@ enum AK {
     SETTING_DECL,   // children: TYPE, PATH, and the default, if any
     OBJ_DECL,       // dims; children: PATH, BLOCK
     ENUM_DECL,      // text: its name; children: TYPE, then the values
-    FUNC_DECL,      // a function: not compiled yet
+    FUNC_DECL,      // text: its name; children: TYPE (its result), PARAMs, BLOCK
     ASSIGN,         // children: PATH, then the value or a BLOCK
     BLOCK,          // children: declarations and assignments
     PATH,           // children: the segments
@@ -44,7 +44,18 @@ enum AK {
     ARRAY,          // children: the elements
     UNARY,          // text: the operator; one child
     BINARY,         // text: the operator; two children
-    TERNARY         // three children
+    TERNARY,        // three children
+    // In functions (CONFIG.md §4.5):
+    PARAM,          // text: its name; child: TYPE
+    VAR_DECL,       // text: its name; children: TYPE, the value
+    SET,            // text: `=`, `+=` and the others; children: the variable, a REF, and the value
+    IF,             // children: the condition, BLOCK, and an else: a BLOCK or an IF
+    FOR,            // text: the variable; children: TYPE, what it goes over, BLOCK
+    RETURN,         // child: the value
+    SWITCH,         // children: the value, then CASEs
+    CASE,           // text: `case` or `default`; children: the values, then BLOCK
+    CALL,           // text: the function's name; children: the arguments
+    INDEX           // children: the array or string, the index
 }
 
 class ANode {
@@ -240,7 +251,7 @@ root Syntax {
                 i++;
                 if (i < to) {
                     u8 d = src[i];
-                    if ((d == '=' && (c == '=' || c == '!' || c == '<' || c == '>')) || (c == '&' && d == '&') || (c == '|' && d == '|')) {
+                    if ((d == '=' && "=!<>+-*/%".contains(c)) || (c == '=' && d == '>') || (c == '&' && d == '&') || (c == '|' && d == '|')) {
                         i++;
                     }
                 }
@@ -375,8 +386,7 @@ root Syntax {
                 dims++;
             }
             if (tok(pos).kind == TK.IDENT && punctAt(src, pos + 1, "(")) {
-                add(parent, new ANode(AK.FUNC_DECL, "", t.line, t.column));
-                fail("functions aren't compiled yet");
+                funcDecl(src, parent, t, tt, dims, pub, local);
                 return;
             }
             i64 n = add(parent, new ANode(AK.SETTING_DECL, "", t.line, t.column));
@@ -587,6 +597,7 @@ root Syntax {
             pos++;
         } else if (t.kind == TK.STRING) {
             link(parent, str(src));
+            postfix(src, parent);
         } else if (t.kind == TK.IDENT) {
             string word = src[t.start:t.end];
             if (word == "true" || word == "false") {
@@ -604,10 +615,33 @@ root Syntax {
                 add(r, new ANode(AK.SEG_NAME, src[s.start:s.end], s.line, s.column));
                 pos++;
                 if (punctIs(src, "(")) {
-                    fail("functions aren't compiled yet");
+                    if (nodes[r].first != nodes[r].last) {
+                        fail("a function is called by its name alone: the config language has no methods");
+                        return;
+                    }
+                    // A call: the REF becomes a CALL of that name.
+                    nodes[r].kind = AK.CALL;
+                    nodes[r].text = src[s.start:s.end];
+                    nodes[r].first = -1;
+                    nodes[r].last = -1;
+                    pos++;
+                    while (!punctIs(src, ")") && problems.len == 0) {
+                        if (tok(pos).kind == TK.END) {
+                            fail("expected `)`");
+                            return;
+                        }
+                        expr(src, r);
+                        if (!punctIs(src, ")") && !punct(src, ",")) {
+                            fail("expected `,` or `)`");
+                            return;
+                        }
+                    }
+                    pos++;
+                    postfix(src, parent);
                     return;
                 }
                 if (!punctIs(src, ".")) {
+                    postfix(src, parent);
                     return;
                 }
                 pos++;
@@ -617,7 +651,9 @@ root Syntax {
             expr(src, parent);
             if (!punct(src, ")")) {
                 fail("expected `)`");
+                return;
             }
+            postfix(src, parent);
         } else if (punctIs(src, "[")) {
             pos++;
             i64 a = add(parent, new ANode(AK.ARRAY, "", t.line, t.column));
@@ -633,9 +669,276 @@ root Syntax {
                 }
             }
             pos++;
+            postfix(src, parent);
         } else {
             fail("expected a value");
         }
+    }
+
+    // `[i]` after a value: its element, or its byte.
+    mut void postfix(string src, i64 parent) {
+        while (punctIs(src, "[") && problems.len == 0) {
+            Tok t = tok(pos);
+            pos++;
+            i64 n = wrap(parent, nodes[parent].last, new ANode(AK.INDEX, "", t.line, t.column));
+            expr(src, n);
+            if (!punct(src, "]")) {
+                fail("expected `]`");
+                return;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- functions
+
+    // `T name(T a, T b) { ... }`, after its type and dims, with the name next.
+    mut void funcDecl(string src, i64 parent, Tok t, Tok tt, i64 dims, bool pub, bool local) {
+        Tok nt = tok(pos);
+        pos += 2;
+        i64 f = add(parent, new ANode(AK.FUNC_DECL, src[nt.start:nt.end], t.line, t.column));
+        nodes[f].pub = pub;
+        nodes[f].local = local;
+        i64 rt = add(f, new ANode(AK.TYPE, src[tt.start:tt.end], tt.line, tt.column));
+        nodes[rt].dims = dims;
+        while (!punctIs(src, ")") && problems.len == 0) {
+            Tok pt = tok(pos);
+            if (pt.kind != TK.IDENT) {
+                fail("expected a parameter's type");
+                return;
+            }
+            pos++;
+            i64 pd = typeDims(src);
+            Tok pn = tok(pos);
+            if (pn.kind != TK.IDENT || problems.len > 0) {
+                fail("expected a parameter's name");
+                return;
+            }
+            pos++;
+            i64 p = add(f, new ANode(AK.PARAM, src[pn.start:pn.end], pn.line, pn.column));
+            i64 pty = add(p, new ANode(AK.TYPE, src[pt.start:pt.end], pt.line, pt.column));
+            nodes[pty].dims = pd;
+            if (!punctIs(src, ")") && !punct(src, ",")) {
+                fail("expected `,` or `)`");
+                return;
+            }
+        }
+        pos++;
+        if (!punctIs(src, "{")) {
+            fail("expected `{` and the function's body");
+            return;
+        }
+        fnBlock(src, f);
+    }
+
+    // The `[]`s after a type: how many.
+    mut i64 typeDims(string src) {
+        i64 dims = 0;
+        while (punctIs(src, "[")) {
+            pos++;
+            if (!punct(src, "]")) {
+                fail("expected `]`");
+                return dims;
+            }
+            dims++;
+        }
+        return dims;
+    }
+
+    mut void fnBlock(string src, i64 parent) {
+        Tok t = tok(pos);
+        pos++;
+        i64 b = add(parent, new ANode(AK.BLOCK, "", t.line, t.column));
+        while (!punctIs(src, "}") && problems.len == 0) {
+            if (tok(pos).kind == TK.END) {
+                problemAt(t.line, t.column, "this `{` isn't closed");
+                return;
+            }
+            fnStatement(src, b);
+        }
+        pos++;
+    }
+
+    // A statement of a function's body: Zinkite's, without `while`, `do` and the three-part
+    // `for`, so that every call ends (CONFIG.md §4.5).
+    mut void fnStatement(string src, i64 parent) {
+        Tok t = tok(pos);
+        if (punct(src, ";")) {
+            return;
+        }
+        if (punctIs(src, "{")) {
+            fnBlock(src, parent);
+            return;
+        }
+        if (isIdent(src, "if")) {
+            pos++;
+            i64 n = add(parent, new ANode(AK.IF, "", t.line, t.column));
+            if (!punct(src, "(")) {
+                fail("expected `(` and the condition");
+                return;
+            }
+            expr(src, n);
+            if (!punct(src, ")")) {
+                fail("expected `)`");
+                return;
+            }
+            if (!punctIs(src, "{")) {
+                fail("an `if`'s body is a block, in `{ }`");
+                return;
+            }
+            fnBlock(src, n);
+            if (isIdent(src, "else")) {
+                pos++;
+                if (isIdent(src, "if")) {
+                    fnStatement(src, n);
+                } else if (punctIs(src, "{")) {
+                    fnBlock(src, n);
+                } else {
+                    fail("an `else`'s body is a block, in `{ }`, or another `if`");
+                }
+            }
+            return;
+        }
+        if (isIdent(src, "while") || isIdent(src, "do")) {
+            fail("a config function has no `while` or `do`, which might never end; go over an array's elements with `for (T x : xs)` (CONFIG.md §4.5)");
+            return;
+        }
+        if (isIdent(src, "for")) {
+            pos++;
+            if (!punct(src, "(") || tok(pos).kind != TK.IDENT) {
+                fail("expected `(`, a type and a name: `for (T x : xs)`");
+                return;
+            }
+            Tok tt = tok(pos);
+            pos++;
+            i64 dims = typeDims(src);
+            Tok nt = tok(pos);
+            if (nt.kind != TK.IDENT || !punctAt(src, pos + 1, ":")) {
+                fail("a config function's `for` goes over an array's or a string's elements, `for (T x : xs)`; it has no three-part `for`, which might never end (CONFIG.md §4.5)");
+                return;
+            }
+            pos += 2;
+            i64 n = add(parent, new ANode(AK.FOR, src[nt.start:nt.end], t.line, t.column));
+            i64 ty = add(n, new ANode(AK.TYPE, src[tt.start:tt.end], tt.line, tt.column));
+            nodes[ty].dims = dims;
+            expr(src, n);
+            if (!punct(src, ")") || !punctIs(src, "{")) {
+                fail("expected `)` and the loop's body, in `{ }`");
+                return;
+            }
+            fnBlock(src, n);
+            return;
+        }
+        if (isIdent(src, "return")) {
+            pos++;
+            i64 n = add(parent, new ANode(AK.RETURN, "", t.line, t.column));
+            expr(src, n);
+            if (!punct(src, ";")) {
+                fail("expected `;` after the value returned");
+            }
+            return;
+        }
+        if (isIdent(src, "switch")) {
+            pos++;
+            i64 n = add(parent, new ANode(AK.SWITCH, "", t.line, t.column));
+            if (!punct(src, "(")) {
+                fail("expected `(` and the value");
+                return;
+            }
+            expr(src, n);
+            if (!punct(src, ")") || !punct(src, "{")) {
+                fail("expected `)` and `{`");
+                return;
+            }
+            while (!punctIs(src, "}") && problems.len == 0) {
+                Tok ct = tok(pos);
+                if (isIdent(src, "case")) {
+                    pos++;
+                    i64 c = add(n, new ANode(AK.CASE, "case", ct.line, ct.column));
+                    while (problems.len == 0) {
+                        expr(src, c);
+                        if (!punct(src, ",")) {
+                            break;
+                        }
+                    }
+                    if (!punct(src, "=>") || !punctIs(src, "{")) {
+                        fail("expected `=>` and a block: `case 1, 2 => { ... }`");
+                        return;
+                    }
+                    fnBlock(src, c);
+                } else if (isIdent(src, "default")) {
+                    pos++;
+                    i64 c = add(n, new ANode(AK.CASE, "default", ct.line, ct.column));
+                    if (!punct(src, "=>") || !punctIs(src, "{")) {
+                        fail("expected `=>` and a block: `default => { ... }`");
+                        return;
+                    }
+                    fnBlock(src, c);
+                } else {
+                    fail("expected `case` or `default`");
+                    return;
+                }
+            }
+            pos++;
+            return;
+        }
+        // A local: a type and a name.
+        if (tok(pos).kind == TK.IDENT && (tok(pos + 1).kind == TK.IDENT || (punctAt(src, pos + 1, "[") && punctAt(src, pos + 2, "]")))) {
+            Tok tt = tok(pos);
+            pos++;
+            i64 dims = typeDims(src);
+            Tok nt = tok(pos);
+            if (nt.kind != TK.IDENT) {
+                fail("expected the local's name");
+                return;
+            }
+            pos++;
+            i64 n = add(parent, new ANode(AK.VAR_DECL, src[nt.start:nt.end], nt.line, nt.column));
+            i64 ty = add(n, new ANode(AK.TYPE, src[tt.start:tt.end], tt.line, tt.column));
+            nodes[ty].dims = dims;
+            if (!punct(src, "=")) {
+                fail("a local is given its value where it's declared");
+                return;
+            }
+            expr(src, n);
+            if (!punct(src, ";")) {
+                fail("expected `;` after the local's value");
+            }
+            return;
+        }
+        // An assignment to a local: `x = v;`, `x += v;`.
+        if (tok(pos).kind != TK.IDENT) {
+            fail("expected a statement");
+            return;
+        }
+        i64 n = add(parent, new ANode(AK.SET, "", t.line, t.column));
+        primary(src, n);
+        Tok op = tok(pos);
+        string o = src[op.start:op.end];
+        if (op.kind != TK.PUNCT || !isOp("= += -= *= /= %=", o)) {
+            fail("expected `=`, or an operator and `=`");
+            return;
+        }
+        nodes[n].text = o;
+        pos++;
+        expr(src, n);
+        if (!punct(src, ";")) {
+            fail("expected `;` after the value");
+        }
+    }
+
+    // A compiled template's functions, `T name(...) { ... }` each, as children of a new BLOCK:
+    // its index.
+    mut i64 parseFunctions(string src) {
+        i64 base = toks.len;
+        lex(src, 0, src.len, 1, 1);
+        i64 b = nodes.len;
+        nodes +> new ANode(AK.BLOCK, "", 1, 1);
+        pos = base;
+        limit = toks.len;
+        while (tok(pos).kind != TK.END && problems.len == 0) {
+            statement(src, b);
+        }
+        return b;
     }
 
     // A string token, as an STR node: its runs of text, and the expressions in `${...}`,

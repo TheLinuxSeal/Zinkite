@@ -908,7 +908,7 @@ type-checked ``, and a program that uses a name from it doesn't compile to C.
 
 | Package | What it would hold |
 |---|---|
-| `zink.config` | functions in templates, and the `zink config` command; compiling templates and configs, and reading and writing compiled data, are there ([CONFIG.md §7.2](../CONFIG.md#72-zinkconfig-and-zink-config-decided-the-package-compile-read-and-the-command-the-signatures-proposed)) |
+| `zink.config` | the `zink config` command; compiling templates and configs, functions included, and reading and writing compiled data, are there ([CONFIG.md §7.2](../CONFIG.md#72-zinkconfig-and-zink-config-decided-the-package-compile-read-and-the-command-the-signatures-proposed)) |
 | `zink.toml` | `TomlParser`, TOML 1.0.0 into the shared tree ([STDLIB §9.5](../STDLIB.md#95-toml-zinktoml-later)) |
 | `zink.yaml` | `YamlParser`, YAML 1.2.2 with the core schema ([STDLIB §9.6](../STDLIB.md#96-yaml-zinkyaml-later)) |
 | `zink.regex` | `Regex`, linear-time matching with a Pike VM ([STDLIB §9.9](../STDLIB.md#99-glob-patterns-and-regular-expressions-later)) |

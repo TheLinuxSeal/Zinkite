@@ -26,6 +26,15 @@ class VNode {
     }
 }
 
+// A function's local or parameter: its value, and the type it was declared with.
+class Var {
+    string name;
+    i64 val;
+    u8 letter;
+    i64 enumId;
+    i64 dims;
+}
+
 // Evaluating a template's or a config's expressions (CONFIG.md §3.3, §4.4). Each value is a
 // subtree of zink.data nodes in vals, its text in vstrings, so a config's result is a tree
 // like any parser's. Integers are exact, as Zinkite's arithmetic on literals is, and are
@@ -37,10 +46,27 @@ root Ev {
     i64[..~] stack;         // values evaluated, while what holds them is built
     bool template;          // a template's: it reads public and local values; a config public ones
     i64 scope;              // the object whose values are being evaluated: names are found in it first
+    Var[..~] vars;          // the running functions' locals
+    i64 frame;              // where the innermost running function's start in vars
+    i64 depth;              // how many calls are running
+    i64 fnBlock;            // the syntax node holding the functions' declarations
+    i64 ret;                // what a `return` returned
+    bool remote;            // the functions come from a compiled template, not the source at hand
+    u32 callLine;           // where the outermost running call is
+    u32 callColumn;
+    string callName;
 
     new() {
         template = false;
         scope = 0;
+        frame = 0;
+        depth = 0;
+        fnBlock = 0;
+        ret = -1;
+        remote = false;
+        callLine = 0;
+        callColumn = 0;
+        callName = "";
     }
 
     mut i64 eval(Syntax& sy, Schema& sc, i64 n, i64 schema) {
@@ -54,6 +80,8 @@ root Ev {
             case ARRAY => { return array(sy, sc, n, schema); }
             case BLOCK => { return block(sy, sc, n, schema, false); }
             case UNARY => { return unary(sy, sc, n); }
+            case CALL => { return call(sy, sc, n); }
+            case INDEX => { return index(sy, sc, n); }
             case BINARY => { return binary(sy, sc, n); }
             case TERNARY => {
                 i64 c = a.first;
@@ -72,8 +100,18 @@ root Ev {
     }
 
     mut i64 bad(Syntax& sy, ANode a, string message) {
-        sy.problemAt(a.line, a.column, message);
+        report(sy, a.line, a.column, message);
         return -1;
+    }
+
+    // A problem at a place; in a function a compiled template carries, at the call that ran it,
+    // since its source isn't the config's.
+    mut void report(Syntax& sy, u32 line, u32 column, string message) {
+        if (remote && depth > 0) {
+            sy.problemAt(callLine, callColumn, "in `${callName}`: ${message}");
+            return;
+        }
+        sy.problemAt(line, column, message);
     }
 
     mut i64 leaf(Kind kind, string text, u32 line, u32 column) {
@@ -156,9 +194,20 @@ root Ev {
     // (CONFIG.md §4.4, §5.2).
     mut i64 ref(Syntax& sy, Schema& sc, i64 n) {
         ANode a = sy.nodes[n];
-        // The first name is found in the scope, or the object around it, out to the top.
-        i64 s = scope;
         string first = sy.nodes[a.first].text;
+        // In a function, a local first.
+        if (depth > 0) {
+            i64 k = vars.len - 1;
+            while (k >= frame && vars[k].name != first) {
+                k--;
+            }
+            if (k >= frame) {
+                return member(sy, vars[k].val, sy.nodes[a.first].next);
+            }
+        }
+        // Then a value of the template's, found in the scope, or the object around it, out to
+        // the top.
+        i64 s = depth > 0 ? 0 : scope;
         while (s > 0 && sc.child(s, first) < 0) {
             s = sc.nodes[s].parent;
         }
@@ -167,6 +216,9 @@ root Ev {
         i64 c = a.first;
         while (c >= 0) {
             i64 ch = sc.child(s, sy.nodes[c].text);
+            if (ch < 0 && s > 0 && sc.nodes[s].kind == SKind.SETTING) {
+                break;      // `.len` of the value found so far
+            }
             if (ch < 0) {
                 return bad(sy, sy.nodes[c], "there's no value called `${sy.nodes[c].text}` here");
             }
@@ -183,18 +235,31 @@ root Ev {
             if (!pub && !local) {
                 return bad(sy, a, "a template reads only public and local values, and a config may change this setting (CONFIG.md §4.4)");
             }
-            return valueOf(sy, sc, s);
+            return member(sy, valueOf(sy, sc, s), c);
         }
         if (!pub) {
             return bad(sy, a, "a config reads only the template's public values (CONFIG.md §5.2)");
         }
-        if (sc.nodes[s].state == 2) {
-            return sc.nodes[s].val;
+        if (sc.nodes[s].state != 2) {
+            sc.nodes[s].val = fromText(sc, s, node.dims, node.value, a.line, a.column);
+            sc.nodes[s].state = 2;
         }
-        i64 v = fromText(sc, s, node.dims, node.value, a.line, a.column);
-        sc.nodes[s].state = 2;
-        sc.nodes[s].val = v;
-        return v;
+        return member(sy, sc.nodes[s].val, c);
+    }
+
+    // What the names from c on read of the value v: nothing, or `.len` of an array or string.
+    mut i64 member(Syntax& sy, i64 v, i64 c) {
+        if (c < 0 || v < 0) {
+            return v;
+        }
+        ANode m = sy.nodes[c];
+        Kind k = vals[v].kind;
+        if (m.text != "len" || m.next >= 0 || (k != Kind.ARRAY && k != Kind.STRING)) {
+            return bad(sy, m, "`.${m.text}`: the config language's values have only `.len`, an array's or a string's length");
+        }
+        i64 at = vstrings.len;
+        vstrings.append(k == Kind.ARRAY ? "${vals[v].count}" : "${vals[v].text.len}");
+        return leaf(Kind.INT, vstrings[at:vstrings.len], m.line, m.column);
     }
 
     // A template's value, evaluated the first time it's needed, so values may use ones
@@ -205,12 +270,12 @@ root Ev {
             return node.val;
         }
         if (node.state == 1) {
-            sy.problemAt(node.line, node.column, "`${node.name}`'s value needs itself");
+            report(sy, node.line, node.column, "`${node.name}`'s value needs itself");
             sc.nodes[s].state = 2;
             return -1;
         }
         if (node.expr < 0) {
-            sy.problemAt(node.line, node.column, "`${node.name}` has no value to read");
+            report(sy, node.line, node.column, "`${node.name}` has no value to read");
             return -1;
         }
         sc.nodes[s].state = 1;
@@ -320,17 +385,17 @@ root Ev {
             string key = g.text;
             if (g.kind == AK.SEG_NAME) {
                 if (atEntries) {
-                    sy.problemAt(g.line, g.column, "`${last}` holds entries, named with quoted keys: `${last}.\"${g.text}\"` (CONFIG.md §4.8)");
+                    report(sy, g.line, g.column, "`${last}` holds entries, named with quoted keys: `${last}.\"${g.text}\"` (CONFIG.md §4.8)");
                     return;
                 }
                 if (s >= 0) {
                     i64 ch = sc.child(s, g.text);
                     if (ch < 0 || sc.nodes[ch].local) {
-                        sy.problemAt(g.line, g.column, "`${g.text}` isn't a setting of the template");
+                        report(sy, g.line, g.column, "`${g.text}` isn't a setting of the template");
                         return;
                     }
                     if (sc.nodes[ch].pub) {
-                        sy.problemAt(g.line, g.column, "`${g.text}` can only be read, not set");
+                        report(sy, g.line, g.column, "`${g.text}` can only be read, not set");
                         return;
                     }
                     s = ch;
@@ -338,19 +403,19 @@ root Ev {
                 }
             } else if (g.kind == AK.SEG_KEY) {
                 if (!atEntries) {
-                    sy.problemAt(g.line, g.column, "a quoted key names an entry, and `${last}` has fields, written without quotes (CONFIG.md §4.8)");
+                    report(sy, g.line, g.column, "a quoted key names an entry, and `${last}` has fields, written without quotes (CONFIG.md §4.8)");
                     return;
                 }
                 i64 at = vstrings.len;
                 u8 e = @Text.unquote(g.text, vstrings);
                 if (e != 0) {
-                    sy.problemAt(g.line, g.column, "this key has an escape Zinkite doesn't");
+                    report(sy, g.line, g.column, "this key has an escape Zinkite doesn't");
                     return;
                 }
                 key = vstrings[at:vstrings.len];
                 atEntries = false;
             } else {
-                sy.problemAt(g.line, g.column, "an assignment sets one setting: `.[...]` and `.*` belong in a template's declarations");
+                report(sy, g.line, g.column, "an assignment sets one setting: `.[...]` and `.*` belong in a template's declarations");
                 return;
             }
             v = child(sy, v, key, g);
@@ -363,13 +428,13 @@ root Ev {
         ANode val = sy.nodes[value];
         if (val.kind == AK.BLOCK) {
             if (vnodes[v].leaf) {
-                sy.problemAt(val.line, val.column, "`${last}` is set twice");
+                report(sy, val.line, val.column, "`${last}` is set twice");
                 return;
             }
             i64 c = val.first;
             while (c >= 0) {
                 if (sy.nodes[c].kind != AK.ASSIGN) {
-                    sy.problemAt(sy.nodes[c].line, sy.nodes[c].column, "a config only assigns: settings are declared in the template");
+                    report(sy, sy.nodes[c].line, sy.nodes[c].column, "a config only assigns: settings are declared in the template");
                     return;
                 }
                 assign(sy, sc, v, s, atEntries, c);
@@ -378,7 +443,7 @@ root Ev {
             return;
         }
         if (vnodes[v].leaf || vnodes[v].first >= 0) {
-            sy.problemAt(val.line, val.column, "`${last}` is set twice");
+            report(sy, val.line, val.column, "`${last}` is set twice");
             return;
         }
         i64 x = eval(sy, sc, value, s);
@@ -392,7 +457,7 @@ root Ev {
     // v's child for key, made if it isn't there; -1, with a problem, if v is a value.
     mut i64 child(Syntax& sy, i64 v, string key, ANode at) {
         if (vnodes[v].leaf) {
-            sy.problemAt(at.line, at.column, "`${vnodes[v].key}` is set to a value, so it has no `${key}`");
+            report(sy, at.line, at.column, "`${vnodes[v].key}` is set to a value, so it has no `${key}`");
             return -1;
         }
         i64 c = vnodes[v].first;
@@ -486,6 +551,11 @@ root Ev {
         if (r < 0) {
             return -1;
         }
+        return operate(sy, op, l, r, a);
+    }
+
+    // l op r, for an operator other than `&&` and `||`.
+    mut i64 operate(Syntax& sy, string op, i64 l, i64 r, ANode a) {
         Node x = vals[l];
         Node y = vals[r];
         bool nums = (x.kind == Kind.INT || x.kind == Kind.FLOAT) && (y.kind == Kind.INT || y.kind == Kind.FLOAT);
@@ -564,5 +634,416 @@ root Ev {
         f64 res = op == "+" ? p + q : op == "-" ? p - q : op == "*" ? p * q : p / q;
         vstrings.append("${res}");
         return leaf(Kind.FLOAT, vstrings[at:vstrings.len], a.line, a.column);
+    }
+
+    // ---------------------------------------------------------------- functions
+
+    // The function declared with this name, or -1.
+    i64 function(Syntax& sy, string name) {
+        i64 c = sy.nodes[fnBlock].first;
+        while (c >= 0) {
+            if (sy.nodes[c].kind == AK.FUNC_DECL && sy.nodes[c].text == name) {
+                return c;
+            }
+            c = sy.nodes[c].next;
+        }
+        return -1;
+    }
+
+    // A call: its arguments checked against the parameters' types, its body run, and what it
+    // returns checked against its result's (CONFIG.md §4.5).
+    mut i64 call(Syntax& sy, Schema& sc, i64 n) {
+        ANode a = sy.nodes[n];
+        i64 f = function(sy, a.text);
+        if (f < 0) {
+            if (remote && depth == 0) {
+                return bad(sy, a, "the template has no public function called `${a.text}`");
+            }
+            return bad(sy, a, "there's no function called `${a.text}`");
+        }
+        if (!template && depth == 0 && !sy.nodes[f].pub) {
+            return bad(sy, a, "a config calls only the template's public functions (CONFIG.md §4.3)");
+        }
+        if (depth >= 64) {
+            return bad(sy, a, "calls nest deeper than 64, which a template's functions never do");
+        }
+        i64 mark = stack.len;
+        i64 c = a.first;
+        while (c >= 0) {
+            i64 v = eval(sy, sc, c, -1);
+            if (v < 0) {
+                stack.truncate(mark);
+                return -1;
+            }
+            stack +> v;
+            c = sy.nodes[c].next;
+        }
+        ANode fa = sy.nodes[f];
+        i64 rt = fa.first;
+        i64 params = 0;
+        c = sy.nodes[rt].next;
+        while (c >= 0 && sy.nodes[c].kind == AK.PARAM) {
+            params++;
+            c = sy.nodes[c].next;
+        }
+        i64 body = c;
+        if (params != stack.len - mark) {
+            stack.truncate(mark);
+            return bad(sy, a, "`${a.text}` takes ${params} argument${params == 1 ? "" : "s"}");
+        }
+        if (depth == 0) {
+            callLine = a.line;
+            callColumn = a.column;
+            callName = a.text;
+        }
+        i64 vmark = vars.len;
+        c = sy.nodes[rt].next;
+        i64 k = mark;
+        while (c >= 0 && sy.nodes[c].kind == AK.PARAM) {
+            ANode p = sy.nodes[c];
+            ANode ty = sy.nodes[p.first];
+            (u8 letter, i64 enumId) = Templates.typeOf(sc, ty.text);
+            if (letter == 0 || letter == 'o') {
+                stack.truncate(mark);
+                vars.truncate(vmark);
+                return bad(sy, ty, "`${ty.text}` isn't a type");
+            }
+            string why = misfit(sc, letter, enumId, ty.dims, stack[k]);
+            if (why.len > 0) {
+                stack.truncate(mark);
+                vars.truncate(vmark);
+                return bad(sy, a, "`${a.text}`'s `${p.text}` ${why}");
+            }
+            vars +> new Var(p.text, stack[k], letter, enumId, ty.dims);
+            k++;
+            c = p.next;
+        }
+        stack.truncate(mark);
+        i64 savedFrame = frame;
+        frame = vmark;
+        depth++;
+        u8 flow = exec(sy, sc, body);
+        depth--;
+        frame = savedFrame;
+        vars.truncate(vmark);
+        if (flow == 2) {
+            return -1;
+        }
+        if (flow != 1) {
+            return bad(sy, a, "`${a.text}` ended without returning a value");
+        }
+        ANode rty = sy.nodes[rt];
+        (u8 rl, i64 re) = Templates.typeOf(sc, rty.text);
+        if (rl == 0 || rl == 'o') {
+            return bad(sy, rty, "`${rty.text}` isn't a type");
+        }
+        string why = misfit(sc, rl, re, rty.dims, ret);
+        if (why.len > 0) {
+            return bad(sy, a, "`${a.text}`'s result ${why}");
+        }
+        return ret;
+    }
+
+    // Runs a statement: 0 when it ends, 1 when it returned, ret holding the value, 2 when it
+    // failed, with a problem.
+    mut u8 exec(Syntax& sy, Schema& sc, i64 s) {
+        ANode a = sy.nodes[s];
+        switch (a.kind) {
+            case BLOCK => {
+                i64 vmark = vars.len;
+                i64 c = a.first;
+                u8 flow = 0;
+                while (c >= 0 && flow == 0) {
+                    flow = exec(sy, sc, c);
+                    c = sy.nodes[c].next;
+                }
+                vars.truncate(vmark);
+                return flow;
+            }
+            case VAR_DECL => {
+                ANode ty = sy.nodes[a.first];
+                (u8 letter, i64 enumId) = Templates.typeOf(sc, ty.text);
+                if (letter == 0 || letter == 'o') {
+                    bad(sy, ty, "`${ty.text}` isn't a type");
+                    return 2;
+                }
+                if (local(a.text) >= 0) {
+                    bad(sy, a, "`${a.text}` is declared twice in this function");
+                    return 2;
+                }
+                i64 v = eval(sy, sc, ty.next, -1);
+                if (v < 0) {
+                    return 2;
+                }
+                string why = misfit(sc, letter, enumId, ty.dims, v);
+                if (why.len > 0) {
+                    bad(sy, a, "`${a.text}` ${why}");
+                    return 2;
+                }
+                vars +> new Var(a.text, v, letter, enumId, ty.dims);
+                return 0;
+            }
+            case SET => {
+                ANode target = sy.nodes[a.first];
+                if (target.kind != AK.REF || target.first != target.last) {
+                    bad(sy, target, "a function changes only its own locals: `x = ...;`");
+                    return 2;
+                }
+                string name = sy.nodes[target.first].text;
+                i64 k = local(name);
+                if (k < 0) {
+                    bad(sy, target, "`${name}` isn't a local of this function, and a function changes only its own");
+                    return 2;
+                }
+                i64 v = eval(sy, sc, target.next, -1);
+                if (v < 0) {
+                    return 2;
+                }
+                if (a.text != "=") {
+                    v = operate(sy, a.text[0:1], vars[k].val, v, a);
+                    if (v < 0) {
+                        return 2;
+                    }
+                }
+                Var x = vars[k];
+                string why = misfit(sc, x.letter, x.enumId, x.dims, v);
+                if (why.len > 0) {
+                    bad(sy, a, "`${name}` ${why}");
+                    return 2;
+                }
+                vars[k].val = v;
+                return 0;
+            }
+            case IF => {
+                i64 cond = eval(sy, sc, a.first, -1);
+                if (cond < 0) {
+                    return 2;
+                }
+                if (vals[cond].kind != Kind.BOOL) {
+                    bad(sy, a, "an `if`'s condition is a bool");
+                    return 2;
+                }
+                i64 yes = sy.nodes[a.first].next;
+                i64 no = sy.nodes[yes].next;
+                if (vals[cond].text == "true") {
+                    return exec(sy, sc, yes);
+                }
+                return no >= 0 ? exec(sy, sc, no) : 0;
+            }
+            case FOR => {
+                ANode ty = sy.nodes[a.first];
+                (u8 letter, i64 enumId) = Templates.typeOf(sc, ty.text);
+                if (letter == 0 || letter == 'o') {
+                    bad(sy, ty, "`${ty.text}` isn't a type");
+                    return 2;
+                }
+                i64 over = eval(sy, sc, ty.next, -1);
+                if (over < 0) {
+                    return 2;
+                }
+                i64 body = sy.nodes[ty.next].next;
+                Node o = vals[over];
+                if (o.kind == Kind.ARRAY) {
+                    i64 e = over + 1;
+                    for (i64 i = 0; i < (i64) o.count; i++) {
+                        u8 flow = loop(sy, sc, a, letter, enumId, ty.dims, e, body);
+                        if (flow != 0) {
+                            return flow;
+                        }
+                        e += (i64) vals[e].size;
+                    }
+                    return 0;
+                }
+                if (o.kind == Kind.STRING) {
+                    string text = o.text;
+                    for (i64 i = 0; i < text.len; i++) {
+                        i64 at = vstrings.len;
+                        vstrings.append("${text[i]}");
+                        i64 b = leaf(Kind.INT, vstrings[at:vstrings.len], a.line, a.column);
+                        u8 flow = loop(sy, sc, a, letter, enumId, ty.dims, b, body);
+                        if (flow != 0) {
+                            return flow;
+                        }
+                    }
+                    return 0;
+                }
+                bad(sy, a, "a `for` goes over an array's elements or a string's bytes");
+                return 2;
+            }
+            case RETURN => {
+                i64 v = eval(sy, sc, a.first, -1);
+                if (v < 0) {
+                    return 2;
+                }
+                ret = v;
+                return 1;
+            }
+            case SWITCH => {
+                i64 v = eval(sy, sc, a.first, -1);
+                if (v < 0) {
+                    return 2;
+                }
+                i64 dflt = -1;
+                i64 c = sy.nodes[a.first].next;
+                while (c >= 0) {
+                    ANode cs = sy.nodes[c];
+                    if (cs.text == "default") {
+                        dflt = cs.last;
+                    } else {
+                        i64 val = cs.first;
+                        while (val != cs.last) {
+                            i64 x = eval(sy, sc, val, -1);
+                            if (x < 0) {
+                                return 2;
+                            }
+                            i64 same = operate(sy, "==", v, x, sy.nodes[val]);
+                            if (same < 0) {
+                                return 2;
+                            }
+                            if (vals[same].text == "true") {
+                                return exec(sy, sc, cs.last);
+                            }
+                            val = sy.nodes[val].next;
+                        }
+                    }
+                    c = cs.next;
+                }
+                return dflt >= 0 ? exec(sy, sc, dflt) : 0;
+            }
+            default => {
+                bad(sy, a, "this isn't a statement");
+                return 2;
+            }
+        }
+    }
+
+    // One pass of a `for`: its variable, checked against its type, then its body.
+    mut u8 loop(Syntax& sy, Schema& sc, ANode a, u8 letter, i64 enumId, i64 dims, i64 v, i64 body) {
+        string why = misfit(sc, letter, enumId, dims, v);
+        if (why.len > 0) {
+            bad(sy, a, "`${a.text}` ${why}");
+            return 2;
+        }
+        i64 vmark = vars.len;
+        vars +> new Var(a.text, v, letter, enumId, dims);
+        u8 flow = exec(sy, sc, body);
+        vars.truncate(vmark);
+        return flow;
+    }
+
+    // The innermost local of the running function with this name, or -1.
+    i64 local(string name) {
+        i64 k = vars.len - 1;
+        while (k >= frame) {
+            if (vars[k].name == name) {
+                return k;
+            }
+            k--;
+        }
+        return -1;
+    }
+
+    // a[i]: an array's element, or a string's byte.
+    mut i64 index(Syntax& sy, Schema& sc, i64 n) {
+        ANode a = sy.nodes[n];
+        i64 base = eval(sy, sc, a.first, -1);
+        if (base < 0) {
+            return -1;
+        }
+        i64 iv = eval(sy, sc, sy.nodes[a.first].next, -1);
+        if (iv < 0) {
+            return -1;
+        }
+        if (vals[iv].kind != Kind.INT) {
+            return bad(sy, a, "an index is an integer");
+        }
+        i64 i @e = i64.parse(vals[iv].text);
+        Node b = vals[base];
+        i64 len = b.kind == Kind.ARRAY ? (i64) b.count : b.kind == Kind.STRING ? b.text.len : -1;
+        if (len < 0) {
+            return bad(sy, a, "only an array or a string is indexed");
+        }
+        if (e != 0 || i < 0 || i >= len) {
+            return bad(sy, a, "the index ${vals[iv].text} is out of range for a length of ${len}");
+        }
+        if (b.kind == Kind.STRING) {
+            i64 at = vstrings.len;
+            vstrings.append("${b.text[i]}");
+            return leaf(Kind.INT, vstrings[at:vstrings.len], a.line, a.column);
+        }
+        i64 el = base + 1;
+        for (i64 k = 0; k < i; k++) {
+            el += (i64) vals[el].size;
+        }
+        return el;
+    }
+
+    // Why v isn't a value of the type, as words after its name: "is a u8, and 300 doesn't
+    // fit in it"; "" if it is one.
+    mut string misfit(Schema& sc, u8 letter, i64 enumId, i64 dims, i64 v) {
+        Node x = vals[v];
+        if (dims > 0) {
+            if (x.kind != Kind.ARRAY) {
+                return words("is an array, and this is ${Encoder.kindName(x.kind)}");
+            }
+            i64 e = v + 1;
+            for (i64 i = 0; i < (i64) x.count; i++) {
+                string why = misfit(sc, letter, enumId, dims - 1, e);
+                if (why.len > 0) {
+                    return why;
+                }
+                e += (i64) vals[e].size;
+            }
+            return "";
+        }
+        if (letter == 'e') {
+            EnumDef d = sc.enums[enumId];
+            bool text = d.letter == 't';
+            if (text ? x.kind != Kind.STRING : (x.kind != Kind.INT && x.kind != Kind.FLOAT)) {
+                return words("is a ${d.name}, and this is ${Encoder.kindName(x.kind)}");
+            }
+            for (i64 k = 0; k < d.count; k++) {
+                string ev = sc.enumValues[d.start + k];
+                if (text) {
+                    i64 at = vstrings.len;
+                    @_ = Text.unquote(ev, vstrings);
+                    if (vstrings[at:vstrings.len] == x.text) {
+                        return "";
+                    }
+                } else if (Encoder.sameNumber(d.letter, ev, x.text)) {
+                    return "";
+                }
+            }
+            return words("is a ${d.name}, and this isn't one of its values");
+        }
+        string tn = Encoder.letterName(letter);
+        if (letter == 'z') {
+            return x.kind == Kind.BOOL ? "" : words("is a bool, and this is ${Encoder.kindName(x.kind)}");
+        }
+        if (letter == 't') {
+            return x.kind == Kind.STRING ? "" : words("is a string, and this is ${Encoder.kindName(x.kind)}");
+        }
+        if (letter == 'f' || letter == 'd') {
+            return x.kind == Kind.INT || x.kind == Kind.FLOAT ? "" : words("is a ${tn}, and this is ${Encoder.kindName(x.kind)}");
+        }
+        if (x.kind != Kind.INT) {
+            return words("is a ${tn}, and this is ${Encoder.kindName(x.kind)}");
+        }
+        i64 w = Decoder.width(letter);
+        bool fits = false;
+        if (letter.isUpper()) {
+            u128 u @e = u128.parse(x.text);
+            fits = e == 0 && (w == 128 || u >> w == 0);
+        } else {
+            i128 s @e = i128.parse(x.text);
+            fits = e == 0 && (w == 128 || (s >= -(1i128 << (w - 1)) && s < (1i128 << (w - 1))));
+        }
+        return fits ? "" : words("is a ${tn}, and ${x.text} doesn't fit in it");
+    }
+
+    mut string words(string w) {
+        i64 at = vstrings.len;
+        vstrings.append(w);
+        return vstrings[at:vstrings.len];
     }
 }

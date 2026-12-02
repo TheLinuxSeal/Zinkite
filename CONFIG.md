@@ -2,7 +2,7 @@
 
 > Companion to `DESIGN.md`. A configuration language in Zinkite's syntax: a **template** declares the settings, their types and defaults, and helper functions; a **config** fills it in. Evaluating the two gives plain data.
 > **Updated:** 2026-12-01. First version, from the sketch of 2026-11-30 and the decisions that followed it; enums added the same day. The language has no name yet (§9).
-> **Built:** `zink.config` (§7.2): `compileTemplate` and `compile`, which compile templates and configs from their source, and `read` and `encode`, which write and read compiled data. Functions (§4.5) and the `zink config` command come next.
+> **Built:** `zink.config` (§7.2): `compileTemplate` and `compile`, which compile templates and configs from their source, functions included, and `read` and `encode`, which write and read compiled data. The `zink config` command comes next.
 
 **Status labels**, as in `DESIGN.md`:
 - **Decided**: settled, in the sketch or in the discussion after it.
@@ -158,6 +158,35 @@ local string addStrings(string a, string b) {
 - **No recursion**, direct or through other functions: the calls between a template's functions must form no loop. This is checked when the template is loaded.
 - **No unbounded loops.** Only a for-each, over the elements of an array or a string, is allowed; `while`, `do` and the three-part `for` are errors. With no recursion either, every call finishes.
 - **No effects**: no output, files, environment or time. A function reads its parameters and `public` and `local` fields, and returns a value, so the same inputs always give the same config.
+- **Declared at the top of a template**, not in an object; a function marked neither `public` nor `local` is `local` (Proposed).
+
+What a body has (Proposed):
+
+```
+public string describe(u32 mb, quality q) {
+    u32 total = 0;
+    for (u32 s : steps) {
+        total += s;
+    }
+    string word = "";
+    switch (q) {
+        case "low" => {
+            word = "small";
+        }
+        case "medium", "high" => {
+            word = mb > 1000 ? "large" : "medium";
+        }
+    }
+    return "${word} ${mb}${unit}, step ${roundUp(mb / scale)}, total ${total}";
+}
+```
+
+- **Locals** are declared with a type and given their value where they're declared, and changed with `=`, `+=`, `-=`, `*=`, `/=` or `%=`. A function changes only its own locals; the template's values it only reads.
+- **`if` and `else`, for-each, `switch` and `return`**, their bodies in braces. A `switch` compares its value with each `case`'s values, and runs the first that matches, or `default`. A for-each over a string goes over its bytes.
+- **Calls** name the function: `roundUp(n)`. A value has no methods, only `.len`, an array's or a string's length, and `a[i]`, an element or a byte; an index out of range is an error.
+- **Types are checked as the function runs**: each argument against its parameter's type, each local's value against the local's, and the result against the function's. So `u8 f(u8 x) { return x * 100; }` is an error where `f(3)` is called, "`f`'s result is a u8, and 300 doesn't fit in it".
+- **An error in a function a config calls is put at the call**, `in `pick`: the index 7 is out of range for a length of 2`, since the function's source is the template's, not the config's.
+- **Calls nest at most 64 deep.** A template's functions never do, as none calls itself; the limit is for a compiled template made some other way.
 
 ### 4.6 Strings (Decided)
 - **Text is joined with interpolation**, `"${a}${b}"`, as in Zinkite. There is no `+` on strings, so a config reads like the program that uses it.
@@ -332,7 +361,7 @@ Value config.read(string compiledTemplate, string data, Node[..>]& tree, u8[..>]
 void config.encode(string compiledTemplate, Value v, u8[..>]& data, u8[..>]& errors)
 ```
 
-- **Built** (2026-12-01), in Zinkite in `compiler/lib/zink/config/`: `read` and `encode`, whose bytes are checked against an encoder written separately from §7.4, and `read` against corrupted and cut data; and `compileTemplate` and `compile`, except for functions, which a template can't declare yet. A config's data is checked to be the bytes `encode` makes from the same values written as JSON, and both compilers against mutated templates and configs. Functions come next, then the command.
+- **Built** (2026-12-01), in Zinkite in `compiler/lib/zink/config/`: `read` and `encode`, whose bytes are checked against an encoder written separately from §7.4, and `read` against corrupted and cut data; and `compileTemplate` and `compile`, functions included. A config's data is checked to be the bytes `encode` makes from the same values written as JSON; both compilers against mutated templates and configs; and every function printed into a compiled template against parsing back. The command comes next.
 
 - **The programmer pastes the compiled template in** (Decided). `zink config template game.zt` prints it, and it goes in the program's source as a constant, which both calls take:
   ```
@@ -462,13 +491,13 @@ I|renderDists=1,2,4,8,12,16;t$prefix="Profile ";t#hosts="alpha","beta";S##ranges
 **Functions** (Decided: as their source; the details Proposed) are items with the type letter `m`, as Java's class files call them methods:
 
 ```
-m$addStringsButPublic="string(string a,string b){return \"${a}${b}\";}"
+m$addStringsButPublic="string(string a,string b){return\"\${a}\${b}\";}"
 ```
 
-- **The value is the declaration after the name**, its result type, parameters and body, as a quoted string. `compile` parses it with the parser it reads templates with, so there is no second format to read.
-- **The source is compacted**: comments go, and so does every space that separates nothing.
+- **The value is the declaration after the name**, its result type, parameters and body, as a quoted string, its `"`, `\` and `$` escaped. `compile` parses it with the parser it reads templates with, so there is no second format to read.
+- **The source is printed back from its syntax, compacted**: no comments, a space only where two words would otherwise run together, and parentheses only where precedence needs them. It parses back to the same function, and a config's calls of it give what the template's give.
 - **`$` marks the ones a config can call.** A `local` function a public one calls comes without it, and a config can't call it.
-- **A `local` value a function reads is written into its source as a literal** when the template is compiled. `local` values aren't otherwise in the string, so this keeps them out of it; a `public` one is there already, as a `$` item.
+- **A `local` value a function reads is written into its source as a literal** when the template is compiled, and so is its `.len`: `steps[steps.len - 1]` becomes `[1,2,4,8,16][5-1]`. `local` values aren't otherwise in the string, so this keeps them out of it; a `public` one is there already, as a `$` item.
 
 **Default entries and elements** (Proposed) come after the fields of the object they belong to:
 

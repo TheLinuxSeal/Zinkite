@@ -1,0 +1,343 @@
+package zink.config;
+
+import zink.data.*;
+
+// A function's source, printed back from its syntax for the compiled template (CONFIG.md
+// §7.3): compact, with a space only where two words would otherwise run together, parentheses
+// only where precedence needs them, and each local value of the template it reads written in
+// as a literal, so the compiled template needs no local values. It parses back to the same
+// function.
+class Printer {
+    // The declaration after the name: `T(T a,T b){...}`.
+    static void function(Syntax& sy, Schema& sc, Ev& ev, i64 f, u8[..>]& out) {
+        string[..>] names = [];
+        collect(sy, f, names);
+        i64 rt = sy.nodes[f].first;
+        type(sy.nodes[rt], out);
+        out +> '(';
+        i64 c = sy.nodes[rt].next;
+        bool first = true;
+        while (c >= 0 && sy.nodes[c].kind == AK.PARAM) {
+            if (!first) {
+                out +> ',';
+            }
+            first = false;
+            type(sy.nodes[sy.nodes[c].first], out);
+            word(sy.nodes[c].text, out);
+            c = sy.nodes[c].next;
+        }
+        out +> ')';
+        statement(sy, sc, ev, names, c, out);
+    }
+
+    // The names a function declares, its parameters' and locals': where they're read, the
+    // template's values of those names aren't.
+    static void collect(Syntax& sy, i64 n, string[..>]& names) {
+        ANode a = sy.nodes[n];
+        if (a.kind == AK.PARAM || a.kind == AK.VAR_DECL || a.kind == AK.FOR) {
+            names +> a.text;
+        }
+        i64 c = a.first;
+        while (c >= 0) {
+            collect(sy, c, names);
+            c = sy.nodes[c].next;
+        }
+    }
+
+    static bool wordByte(u8 c) {
+        return c.isAlpha() || c.isDigit() || c == '_';
+    }
+
+    // text, after a space if it and what's before it would run together.
+    static void word(string text, u8[..>]& out) {
+        if (out.len > 0 && text.len > 0 && wordByte(out[out.len - 1]) && wordByte(text[0])) {
+            out +> ' ';
+        }
+        out.append(text);
+    }
+
+    static void type(ANode t, u8[..>]& out) {
+        word(t.text, out);
+        for (i64 i = 0; i < t.dims; i++) {
+            out.append("[]");
+        }
+    }
+
+    static void statement(Syntax& sy, Schema& sc, Ev& ev, string[:] names, i64 s, u8[..>]& out) {
+        ANode a = sy.nodes[s];
+        switch (a.kind) {
+            case BLOCK => {
+                out +> '{';
+                i64 c = a.first;
+                while (c >= 0) {
+                    statement(sy, sc, ev, names, c, out);
+                    c = sy.nodes[c].next;
+                }
+                out +> '}';
+            }
+            case VAR_DECL => {
+                ANode ty = sy.nodes[a.first];
+                type(ty, out);
+                word(a.text, out);
+                out +> '=';
+                expr(sy, sc, ev, names, ty.next, 0, out);
+                out +> ';';
+            }
+            case SET => {
+                expr(sy, sc, ev, names, a.first, 8, out);
+                out.append(a.text);
+                expr(sy, sc, ev, names, sy.nodes[a.first].next, 0, out);
+                out +> ';';
+            }
+            case IF => {
+                word("if", out);
+                out +> '(';
+                expr(sy, sc, ev, names, a.first, 0, out);
+                out +> ')';
+                i64 yes = sy.nodes[a.first].next;
+                statement(sy, sc, ev, names, yes, out);
+                i64 no = sy.nodes[yes].next;
+                if (no >= 0) {
+                    word("else", out);
+                    statement(sy, sc, ev, names, no, out);
+                }
+            }
+            case FOR => {
+                ANode ty = sy.nodes[a.first];
+                word("for", out);
+                out +> '(';
+                type(ty, out);
+                word(a.text, out);
+                out +> ':';
+                expr(sy, sc, ev, names, ty.next, 0, out);
+                out +> ')';
+                statement(sy, sc, ev, names, sy.nodes[ty.next].next, out);
+            }
+            case RETURN => {
+                word("return", out);
+                expr(sy, sc, ev, names, a.first, 0, out);
+                out +> ';';
+            }
+            case SWITCH => {
+                word("switch", out);
+                out +> '(';
+                expr(sy, sc, ev, names, a.first, 0, out);
+                out.append("){");
+                i64 c = sy.nodes[a.first].next;
+                while (c >= 0) {
+                    ANode cs = sy.nodes[c];
+                    word(cs.text, out);
+                    i64 v = cs.first;
+                    bool first = true;
+                    while (v != cs.last) {
+                        if (!first) {
+                            out +> ',';
+                        }
+                        first = false;
+                        expr(sy, sc, ev, names, v, 0, out);
+                        v = sy.nodes[v].next;
+                    }
+                    out.append("=>");
+                    statement(sy, sc, ev, names, cs.last, out);
+                    c = cs.next;
+                }
+                out +> '}';
+            }
+            default => {}
+        }
+    }
+
+    // How tightly an expression binds: 0 for `?:`, 1 to 6 for the binary operators, loosest
+    // first, 7 for the unary ones, 8 for the rest.
+    static i64 prec(ANode a) {
+        if (a.kind == AK.TERNARY) {
+            return 0;
+        }
+        if (a.kind == AK.UNARY) {
+            return 7;
+        }
+        if (a.kind != AK.BINARY) {
+            return 8;
+        }
+        string op = a.text;
+        if (op == "||") { return 1; }
+        if (op == "&&") { return 2; }
+        if (op == "==" || op == "!=") { return 3; }
+        if (op == "<" || op == "<=" || op == ">" || op == ">=") { return 4; }
+        if (op == "+" || op == "-") { return 5; }
+        return 6;
+    }
+
+    // An expression, in parentheses if it binds less tightly than min.
+    static void expr(Syntax& sy, Schema& sc, Ev& ev, string[:] names, i64 n, i64 min, u8[..>]& out) {
+        ANode a = sy.nodes[n];
+        i64 p = prec(a);
+        bool paren = p < min;
+        if (paren) {
+            out +> '(';
+        }
+        switch (a.kind) {
+            case INT, FLOAT, BOOL => { word(a.text, out); }
+            case STR => {
+                out +> '"';
+                i64 c = a.first;
+                while (c >= 0) {
+                    if (sy.nodes[c].kind == AK.STR_TEXT) {
+                        out.append(sy.nodes[c].text);
+                    } else {
+                        out.append("\${");
+                        expr(sy, sc, ev, names, c, 0, out);
+                        out +> '}';
+                    }
+                    c = sy.nodes[c].next;
+                }
+                out +> '"';
+            }
+            case REF => { ref(sy, sc, ev, names, n, out); }
+            case ARRAY => {
+                out +> '[';
+                i64 c = a.first;
+                while (c >= 0) {
+                    if (c != a.first) {
+                        out +> ',';
+                    }
+                    expr(sy, sc, ev, names, c, 0, out);
+                    c = sy.nodes[c].next;
+                }
+                out +> ']';
+            }
+            case BLOCK => {
+                out +> '{';
+                i64 c = a.first;
+                while (c >= 0) {
+                    ANode st = sy.nodes[c];
+                    i64 seg = sy.nodes[st.first].first;
+                    while (seg >= 0) {
+                        if (seg != sy.nodes[st.first].first) {
+                            out +> '.';
+                        }
+                        word(sy.nodes[seg].text, out);
+                        seg = sy.nodes[seg].next;
+                    }
+                    out +> '=';
+                    expr(sy, sc, ev, names, sy.nodes[st.first].next, 0, out);
+                    out +> ';';
+                    c = st.next;
+                }
+                out +> '}';
+            }
+            case UNARY => {
+                out.append(a.text);
+                expr(sy, sc, ev, names, a.first, 7, out);
+            }
+            case BINARY => {
+                expr(sy, sc, ev, names, a.first, p, out);
+                out.append(a.text);
+                expr(sy, sc, ev, names, sy.nodes[a.first].next, p + 1, out);
+            }
+            case TERNARY => {
+                i64 yes = sy.nodes[a.first].next;
+                expr(sy, sc, ev, names, a.first, 1, out);
+                out +> '?';
+                expr(sy, sc, ev, names, yes, 0, out);
+                out +> ':';
+                expr(sy, sc, ev, names, sy.nodes[yes].next, 0, out);
+            }
+            case CALL => {
+                word(a.text, out);
+                out +> '(';
+                i64 c = a.first;
+                while (c >= 0) {
+                    if (c != a.first) {
+                        out +> ',';
+                    }
+                    expr(sy, sc, ev, names, c, 0, out);
+                    c = sy.nodes[c].next;
+                }
+                out +> ')';
+            }
+            case INDEX => {
+                expr(sy, sc, ev, names, a.first, 8, out);
+                out +> '[';
+                expr(sy, sc, ev, names, sy.nodes[a.first].next, 0, out);
+                out +> ']';
+            }
+            default => {}
+        }
+        if (paren) {
+            out +> ')';
+        }
+    }
+
+    // A name read: as written if it's the function's own, or a public value; the value itself
+    // if it's a local value of the template, and its length for `.len`.
+    static void ref(Syntax& sy, Schema& sc, Ev& ev, string[:] names, i64 n, u8[..>]& out) {
+        ANode a = sy.nodes[n];
+        string first = sy.nodes[a.first].text;
+        bool own = false;
+        for (string name : names) {
+            if (name == first) {
+                own = true;
+            }
+        }
+        if (!own) {
+            i64 s = 0;
+            bool local = false;
+            i64 seg = a.first;
+            while (seg >= 0) {
+                i64 ch = sc.child(s, sy.nodes[seg].text);
+                if (ch < 0) {
+                    break;
+                }
+                s = ch;
+                local = local || sc.nodes[s].local;
+                seg = sy.nodes[seg].next;
+            }
+            if (s > 0 && local && sc.nodes[s].kind == SKind.SETTING) {
+                i64 v = ev.valueOf(sy, sc, s);
+                if (v >= 0) {
+                    if (seg >= 0 && sy.nodes[seg].text == "len") {
+                        Node x = ev.vals[v];
+                        word(x.kind == Kind.ARRAY ? "${x.count}" : "${x.text.len}", out);
+                    } else {
+                        literal(ev, v, out);
+                    }
+                    return;
+                }
+            }
+        }
+        i64 seg = a.first;
+        while (seg >= 0) {
+            if (seg != a.first) {
+                out +> '.';
+            }
+            word(sy.nodes[seg].text, out);
+            seg = sy.nodes[seg].next;
+        }
+    }
+
+    // A value as a literal of the config language.
+    static void literal(Ev& ev, i64 v, u8[..>]& out) {
+        Node x = ev.vals[v];
+        if (x.kind == Kind.STRING) {
+            Text.quote(x.text, out);
+        } else if (x.kind == Kind.ARRAY) {
+            out +> '[';
+            i64 e = v + 1;
+            for (i64 i = 0; i < (i64) x.count; i++) {
+                if (i > 0) {
+                    out +> ',';
+                }
+                literal(ev, e, out);
+                e += (i64) ev.vals[e].size;
+            }
+            out +> ']';
+        } else if (x.text.len > 0 && x.text[0] == '-') {
+            out +> '(';
+            out.append(x.text);
+            out +> ')';
+        } else {
+            word(x.text, out);
+        }
+    }
+}
