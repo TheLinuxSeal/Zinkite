@@ -273,7 +273,7 @@ profiles.max = {
 
 ### 6.1 Steps (Proposed)
 1. Read the template. Check its types, that its expressions read only `public` and `local` fields (§4.4), and that its functions don't recurse or loop without bound (§4.5).
-2. Evaluate the template's values, in dependency order.
+2. Evaluate the template's values, in dependency order. Steps 1 and 2 happen when the program is built, and give the compiled template (§7.3); the rest happen each time the program loads a config.
 3. Read the config, check each assignment against the template's types, and merge it in.
 4. Check that every required setting has a value.
 5. Give the program the result: settings only, no functions or `public` or `local` fields.
@@ -301,6 +301,100 @@ game.zc: error: `max_mem_mb` isn't set
 ### 7.2 Where it lives (Proposed)
 - **A package of the standard library**, written in Zinkite, as `zink.json` is. Implementing it in Zinkite also tests the compiler on a lexer, a parser, a checker and an evaluator.
 
+### 7.3 The compiled template (Decided, except where marked)
+When the program is built, its template is evaluated, and what a config needs from it, the settings with their types and defaults, is written as one string. The program holds that string as a constant, and the library reads a config against it, with no template parser or evaluator at run time and no need to embed a file.
+
+The template
+
+```
+{
+    u32 mem_max_mb;
+    obj profiles.[small, med, large] = {
+        u32 render_distance;
+        u32 graphics_level = 0;
+    }
+    string profiles.small.name = "Profile Small";
+    u8 some_cfg_outside_of_profiles;
+}
+```
+
+compiles to
+
+```
+Imem_max_mb;oprofiles>osmall,med,large>Irender_distance;Igraphics_level=0<osmall>tname="Profile Small"<<Bsome_cfg_outside_of_profiles
+```
+
+**Items and terminators.** The string lists the template's settings and objects in order. Every item is ended by one of three terminators, which says where the next item is:
+
+| Terminator | The next item is |
+|---|---|
+| `;` | at the same level |
+| `>` | one level down, inside what this item named |
+| `<` | one level up |
+
+- **A setting** ends with `;` or `<`. **An object** ends with `>`, and the items up to the `<` that returns are inside it. Several names share what follows: after `osmall,med,large>`, each item is in all three. To give one of them something of its own, return and enter it alone, as `<osmall>` does above.
+- **An empty item** goes up one more level, so `<<` leaves two. It ends only with `<`.
+- **The last item has no terminator**, and the end of the string closes every level still open, so a string never ends in `;` or `<`.
+
+**An item is a type letter, then its flags, then its name**, then `=` and a value for a default. A setting without `=` is required.
+
+| Letter | Type | | Letter | Type |
+|---|---|---|---|---|
+| `b`, `B` | `i8`, `u8` | | `f` | `f32` |
+| `s`, `S` | `i16`, `u16` | | `d` | `f64` |
+| `i`, `I` | `i32`, `u32` | | `z` | `bool` |
+| `l`, `L` | `i64`, `u64` | | `t` | `string` |
+| `x`, `X` | `i128`, `u128` | | `o` | an object |
+| | | | `e` | a value of an enum |
+
+- **The letters are Java's where it has the type**, as its class files write field types: `b` byte, `s` short, `i` int, `l` long, `f` float, `d` double, `z` boolean. Java has no unsigned integers, so a capital letter is the unsigned type of the same width, and `x` is the 128-bit one. `t` is text and `o` an object.
+- **The type is always one character**, so a reader knows where it ends; flags are punctuation, and a name starts with a letter or `_`.
+
+| Flag | Means | Example |
+|---|---|---|
+| `$` | `public`: a config can read it, and it isn't in the result | `t$prefix="Profile "` |
+| `%` | entries under keys the config chooses, `.*` (§4.8) | `o%profiles>Lrender_distance` |
+| `\|` | an enum's definition, with its values | `I\|renderDists=1,2,4,8,12,16` |
+| `#` | an array of the type; one `#` per dimension | `t#hosts="alpha","beta"` |
+
+- **Flags are written in that order**, so each template compiles to one string: `t$#prefixes` is a `public` array.
+- **An array of objects** is `o#` with its elements' fields inside: `o#servers>thost;Sport=80`.
+
+**Values** (Proposed, except arrays):
+- **Numbers** are written in decimal, as Zinkite's literals are. A `bool` is `1` or `0`.
+- **Strings are quoted**, with Zinkite's escapes, so a value can hold `;`, `<`, `>` and `,`.
+- **An array's values are listed without the outer brackets** (Decided): `t#hosts="alpha","beta"`. The `#` already says it's an array. Inner arrays keep theirs, to show where each ends: `S##ranges=[80,90],[443]`. `t#hosts=`, with nothing after the `=`, defaults to an empty array, where `t#hosts` is required.
+
+**Enums** are numbered in the order they're defined, from 0. A definition is its underlying type's letter with the `|` flag, the enum's name and its values. A value of it is `e`, then the number, then the setting's name: `e0render_distance` is a setting of the first enum. A name can't start with a digit, so the number ends where the name starts. The definition keeps the name for errors, which still say "10 isn't a renderDists". Definitions come first in the string (Proposed), so a reader knows every enum before it meets a value of one.
+
+A template using every form:
+
+```
+{
+    enum u32 renderDists {1, 2, 4, 8, 12, 16}
+    public string prefix = "Profile ";
+    string[] hosts = ["alpha", "beta"];
+    u16[][] ranges;
+    obj[] servers = {
+        string host;
+        u16 port = 80;
+    }
+    obj profiles.* = {
+        renderDists render_distance = 8;
+        bool vsync = true;
+    }
+}
+```
+
+```
+I|renderDists=1,2,4,8,12,16;t$prefix="Profile ";t#hosts="alpha","beta";S##ranges;o#servers>thost;Sport=80<o%profiles>e0render_distance=8;zvsync=1
+```
+
+**Reading it**:
+- **A reader rejects** a setting ended by `>`, an object ended by `;` or `<`, an empty item ended by `;` or `>`, a `<` at the top level, a letter that isn't a type, flags out of order, an enum number with no definition, and a value that doesn't fit its type.
+- **In memory, the string is read once** into the nodes a config is checked against, which are in the same order: a node's subtree is the items between its `>` and the matching `<`. Nothing reads the string itself while the config is used.
+- **A command prints it back as a template** (Proposed), for reading one while debugging.
+
 ## 8. Relation to other config languages
 - **Pkl** (Apple): templates and amending are the same idea; Pkl's classes are this language's `obj` blocks.
 - **CUE**: also checks types and finds missing values. It combines configs by unification, where two different values for one field are an error; here a config's value replaces the template's default.
@@ -319,4 +413,6 @@ game.zc: error: `max_mem_mb` isn't set
 - **Optional settings**, with no value and not required, and how a program sees one.
 - **Templates that import other templates**, and whether a config can have its own `local` helpers.
 - **Whether the outer `{ }` are needed**, since a file is one object.
+- **What the compiled template doesn't write yet** (§7.3): entries a template gives under `.*`, elements an array of objects has by default, and template line numbers, so that errors can still name the template line that explains them.
+- **How a program runs the template's `public` functions**, which a config may call: compiled into the program as Zinkite functions, called through a table by name, or kept in the compiled template and interpreted.
 - **Environment variables**: none, for reproducible configs, or read through a `public` function the program provides.
