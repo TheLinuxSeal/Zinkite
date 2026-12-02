@@ -273,10 +273,11 @@ profiles.max = {
 
 ### 6.1 Steps (Proposed)
 1. Read the template. Check its types, that its expressions read only `public` and `local` fields (§4.4), and that its functions don't recurse or loop without bound (§4.5).
-2. Evaluate the template's values, in dependency order. Steps 1 and 2 happen when the program is built, and give the compiled template (§7.3); the rest happen each time the program loads a config.
-3. Read the config, check each assignment against the template's types, and merge it in.
+2. Evaluate the template's values, in dependency order. Steps 1 and 2 happen when the program is built, and give the compiled template (§7.3).
+3. Read the config, evaluate its expressions, check each assignment against the template's types, and merge it in.
 4. Check that every required setting has a value.
-5. Give the program the result: settings only, no functions or `public` or `local` fields.
+5. Write the result as the compiled data (§7.4): settings only, no functions or `public` or `local` fields. Steps 3 to 5 happen when the config is compiled.
+6. When the program runs, it decodes the compiled data by walking the compiled template. Nothing is parsed, evaluated or checked then: the config was checked when it was compiled.
 
 Loading always finishes: nothing recurses, every loop is bounded, and nothing waits on input.
 
@@ -295,7 +296,7 @@ game.zc: error: `max_mem_mb` isn't set
 ## 7. Programs
 
 ### 7.1 Reading a config (Proposed)
-- **The result is a `zink.data` tree** (`STDLIB.md` §9.2), the one JSON, TOML and YAML are parsed into. Every program and tool that reads those reads this too, and converting a config to JSON is a tree written back out.
+- **The program decodes the compiled data (§7.4) into a `zink.data` tree** (`STDLIB.md` §9.2), the one JSON, TOML and YAML are parsed into. Every program and tool that reads those reads this too, and converting a config to JSON is a tree written back out.
 - **Generated classes come later**: a Zinkite class per `obj`, filled in by field name, so a program gets `cfg.profiles.small.render_distance` with its type checked at compile time. This needs what STDLIB §11 leaves open as "reading into classes".
 
 ### 7.2 Where it lives (Proposed)
@@ -395,6 +396,64 @@ I|renderDists=1,2,4,8,12,16;t$prefix="Profile ";t#hosts="alpha","beta";S##ranges
 - **In memory, the string is read once** into the nodes a config is checked against, which are in the same order: a node's subtree is the items between its `>` and the matching `<`. Nothing reads the string itself while the config is used.
 - **A command prints it back as a template** (Proposed), for reading one while debugging.
 
+### 7.4 The compiled data (Decided: raw bits, read through the compiled template, and the lengths; the rest Proposed)
+Compiling a config gives a second file: its values as raw bits, with no names, types or separators. The compiled template says what each value is, so a program decodes the data by walking its template, item by item.
+
+- **Values come in the compiled template's order.** A group repeats its items for each name in turn, as the group lists them: after `osmall,med,large>`, every item of `small`, then of `med`, then of `large`.
+- **Every setting is written, defaults included**, since after a config is merged every setting has a value. So no bit says whether a value is present. `public` values aren't written: they aren't in the result.
+- **Bits are packed with no padding**, each value least significant bit first, filling each byte from its lowest bit. A value that happens to start on a byte boundary is then its little-endian bytes. The last byte is padded with zero bits.
+
+| Type | Written as |
+|---|---|
+| integers | their width: 8 bits for a `u8`, 32 for a `u32`, 128 for an `i128` |
+| `f32`, `f64` | their IEEE 754 bits |
+| `bool` | 1 bit |
+| an enum | its value's position in the enum's list, in as few bits as count the list: 3 bits for 6 values, none for 1 |
+| `string` | a length (below), then its bytes, as UTF-8 |
+| an array | a count (below), then its elements |
+| `.*` entries | a count, then each entry's key, as a string, and its value |
+| an object | its fields, in order; it has nothing of its own |
+
+**Lengths and counts** (Decided) are a 2-bit prefix that says how wide the number after it is:
+
+| Prefix | Then | In all | Holds |
+|---|---|---|---|
+| `00` | 4 bits | 6 bits | 0 to 15 |
+| `01` | 8 bits | 10 bits | 16 to 255 |
+| `10` | 16 bits | 18 bits | 256 to 65,535 |
+| `11` | 32 bits | 34 bits | 65,536 to 4,294,967,295 |
+
+- **The writer uses the narrowest that holds the number**, so each value has one form. A string's length counts its bytes, not its characters.
+- **4 bits first, rather than 8**: most arrays in a config are short, and an array of up to 15 elements then costs 6 bits. Lengths up to 255 cost 10, as they would with 8 first. 4,294,967,295 bytes is the limit, far beyond any config.
+- **Rejected: groups of a few bits that each say whether another follows**, as protobuf's 8-bit groups do. The prefix is read once, and then one number of a known width, so it is simpler to decode, and it costs as little or less for the lengths a config has.
+
+The config
+
+```
+{
+    mem_max_mb = 2048;
+    profiles.small.render_distance = 16;
+    profiles.med.render_distance = 32;
+    profiles.large.render_distance = 64;
+    some_cfg_outside_of_profiles = 5;
+}
+```
+
+of the template in §7.3 compiles to 342 bits, 43 bytes:
+
+| Values | Bits |
+|---|---|
+| `mem_max_mb`, 2048 | 32 |
+| `render_distance` and `graphics_level` of `small`, `med` and `large`: 16, 0, 32, 0, 64, 0 | 6 × 32 = 192 |
+| `small.name`: the length 13, then `Profile Small` | 6 + 13 × 8 = 110 |
+| `some_cfg_outside_of_profiles`, 5 | 8 |
+
+**A header** (Proposed) comes before the values: a few bytes that mark the file as compiled data, and a 64-bit hash of the compiled template. When a program's template changes, data compiled for the old one would decode as nonsense with no error. The hash shows it was compiled for another template, and the config is compiled again from its text. Which hash is open (§9).
+
+**When the data is decoded**:
+- **A reader rejects** a header for another template, data that ends before the template does, more than 7 bits left over at the end or padding that isn't zero, an enum position past the end of its list, and text that isn't valid UTF-8. It never checks a type or a range otherwise: the config compiler did, and every other pattern of bits is some value of its type.
+- **Decoding is one pass**, with no lookups, since the template gives each value's place.
+
 ## 8. Relation to other config languages
 - **Pkl** (Apple): templates and amending are the same idea; Pkl's classes are this language's `obj` blocks.
 - **CUE**: also checks types and finds missing values. It combines configs by unification, where two different values for one field are an error; here a config's value replaces the template's default.
@@ -414,5 +473,6 @@ I|renderDists=1,2,4,8,12,16;t$prefix="Profile ";t#hosts="alpha","beta";S##ranges
 - **Templates that import other templates**, and whether a config can have its own `local` helpers.
 - **Whether the outer `{ }` are needed**, since a file is one object.
 - **What the compiled template doesn't write yet** (§7.3): entries a template gives under `.*`, elements an array of objects has by default, and template line numbers, so that errors can still name the template line that explains them.
-- **How a program runs the template's `public` functions**, which a config may call: compiled into the program as Zinkite functions, called through a table by name, or kept in the compiled template and interpreted.
+- **Who compiles a config, and when** (§7.4). The program itself, whenever the config's text is newer than its compiled data or the header names another template, so users only ever edit text; or a separate `zink config compile` step, which keeps programs smaller. Whichever does it runs the template's `public` functions a config calls, so the program needs them compiled in only in the first case. The first is recommended.
+- **The header's hash**: xxh3 once `hash.xxh3` exists, or the first 64 bits of a SHA-256.
 - **Environment variables**: none, for reproducible configs, or read through a `public` function the program provides.
