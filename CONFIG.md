@@ -22,26 +22,24 @@
 The template, `game.zt` (the extensions are placeholders, §9):
 
 ```
-{
-    local string profile_prefix = "Profile ";
+local string profile_prefix = "Profile ";
 
-    local string addStrings(string a, string b) {
-        return "${a}${b}";
-    }
-
-    public string addStringsButPublic(string a, string b) {
-        return "${a}${b}";
-    }
-
-    u32 max_mem_mb;
-    obj profiles.[small, medium, max] = {
-        u8 render_distance;
-        u8 graphics_level = 0;
-    }
-    string profiles.small.name = addStrings(profile_prefix, "Small");
-    string profiles.medium.name = "${profile_prefix}Medium";
-    string profiles.max.name = "${profile_prefix}Max";
+local string addStrings(string a, string b) {
+    return "${a}${b}";
 }
+
+public string addStringsButPublic(string a, string b) {
+    return "${a}${b}";
+}
+
+u32 max_mem_mb;
+obj profiles.[small, medium, max] = {
+    u8 render_distance;
+    u8 graphics_level = 0;
+}
+string profiles.small.name = addStrings(profile_prefix, "Small");
+string profiles.medium.name = "${profile_prefix}Medium";
+string profiles.max.name = "${profile_prefix}Max";
 ```
 
 A config, `game.zc`:
@@ -49,29 +47,25 @@ A config, `game.zc`:
 ```
 template "game.zt";
 
-{
-    max_mem_mb = 2048;
-    profiles.small = {
-        render_distance = 16;
-    }
-    profiles.medium.render_distance = 32;
-    profiles.max = {
-        render_distance = 64;
-        name = addStringsButPublic("Largest ", "Render Dist");
-    }
+max_mem_mb = 2048;
+profiles.small = {
+    render_distance = 16;
+}
+profiles.medium.render_distance = 32;
+profiles.max = {
+    render_distance = 64;
+    name = addStringsButPublic("Largest ", "Render Dist");
 }
 ```
 
 The result, as JSON would show it:
 
 ```
-{
-    "max_mem_mb": 2048,
-    "profiles": {
-        "small":  { "name": "Profile Small",       "render_distance": 16, "graphics_level": 0 },
-        "medium": { "name": "Profile Medium",      "render_distance": 32, "graphics_level": 0 },
-        "max":    { "name": "Largest Render Dist", "render_distance": 64, "graphics_level": 0 }
-    }
+"max_mem_mb": 2048,
+"profiles": {
+    "small":  { "name": "Profile Small",       "render_distance": 16, "graphics_level": 0 },
+    "medium": { "name": "Profile Medium",      "render_distance": 32, "graphics_level": 0 },
+    "max":    { "name": "Largest Render Dist", "render_distance": 64, "graphics_level": 0 }
 }
 ```
 
@@ -82,11 +76,17 @@ The result, as JSON would show it:
 ### 3.1 Templates and configs (Decided)
 - **A template declares**: settings, with their types and, optionally, defaults; objects that group settings; and functions.
 - **A config only assigns** settings the template declares. It declares nothing, and writes no types: they come from the template.
-- **Each file's contents are in `{ }`**, as in the sketch.
+- **A file has no outer `{ }`** (Decided 2026-12-01). It is one object already, so its declarations or assignments are written at the top level. The first sketch had them.
 
 ### 3.2 A config names its template (Proposed)
-- **`template "path";` comes first**, before the braces. The path is relative to the config's own file.
+- **`template "path";` comes first.** The path is relative to the config's own file.
 - **One template per config.** Templates that import other templates are open (§9).
+- **The line is for finding the template's source**: `zink config compile` and editors use it. A program that compiles a config against its compiled template doesn't need it (§7.2).
+
+### 3.3 Syntax (Decided)
+- **Expressions, literals, string escapes, interpolation and comments are Zinkite's** (`GRAMMAR.md`): `"${a}${b}"`, `0x1F`, `// ...`, `a < b ? a : b`.
+- **Function bodies are Zinkite's statements without `while`, `do` and the three-part `for`** (§4.5): declarations, assignments, `if`, `switch`, for-each and `return`.
+- **A template is a list of declarations** (settings, objects, enums, functions) **and assignments; a config is a list of assignments**, each ending in `;`, or in the `}` of a block.
 
 ## 4. Templates
 
@@ -142,7 +142,7 @@ profiles.medium.graphics_level = 2;
 - **Fields are evaluated in dependency order**, as Zinkite's static initializers are (DESIGN §8.7): one may use another declared later. Fields that depend on each other in a loop are an error that lists the loop.
 - **Rejected: late binding**, as in Nix and Nickel, where defaults are recomputed after every override. It allows deriving settings from each other, but what a value is depends on every file that touches it, which is the kind of action at a distance this language is meant to avoid.
 
-### 4.5 Functions (Decided; the loop rule Proposed)
+### 4.5 Functions (Decided)
 ```
 local string addStrings(string a, string b) {
     return "${a}${b}";
@@ -151,7 +151,7 @@ local string addStrings(string a, string b) {
 
 - **Written as in Zinkite**, with a result type, typed parameters, statements and `return`.
 - **No recursion**, direct or through other functions: the calls between a template's functions must form no loop. This is checked when the template is loaded.
-- **No unbounded loops.** Only a for-each, over the elements of an array or a string, is allowed (Proposed); `while`, `do` and the three-part `for` are errors. With no recursion either, every call finishes.
+- **No unbounded loops.** Only a for-each, over the elements of an array or a string, is allowed; `while`, `do` and the three-part `for` are errors. With no recursion either, every call finishes.
 - **No effects**: no output, files, environment or time. A function reads its parameters and `public` and `local` fields, and returns a value, so the same inputs always give the same config.
 
 ### 4.6 Strings (Decided)
@@ -245,7 +245,7 @@ profiles.med.render_distance = 10;     // an error: 10 isn't one of them
   game.zc:3:32: error: 10 isn't a renderDists
       profiles.med.render_distance = 10;
                                      ^^
-      help: a renderDists is one of 1, 2, 4, 8, 12 and 16 (game.zt:1)
+      help: a renderDists is one of 1, 2, 4, 8, 12 and 16
   ```
 
 ## 5. Configs
@@ -282,15 +282,15 @@ profiles.max = {
 Loading always finishes: nothing recurses, every loop is bounded, and nothing waits on input.
 
 ### 6.2 Errors (Proposed)
-In the compiler's style, at the line to fix, naming the template line that explains it:
+In the compiler's style, at the line to fix, naming the setting and what the template says of it. Template lines aren't named: the compiled template doesn't keep them (§7.3).
 
 ```
-game.zc:8:39: error: 300 doesn't fit in u8
-        profiles.medium.render_distance = 300;
-                                          ^^^
-    help: `render_distance` is a u8 (game.zt:14)
+game.zc:7:35: error: 300 doesn't fit in u8
+    profiles.medium.render_distance = 300;
+                                      ^^^
+    help: `profiles.medium.render_distance` is a u8
 game.zc: error: `max_mem_mb` isn't set
-    help: game.zt:12 declares it without a value, so the config must set it
+    help: the template declares it without a value, so the config must set it
 ```
 
 ## 7. Programs
@@ -353,15 +353,13 @@ When the program is built, its template is evaluated, and what a config needs fr
 The template
 
 ```
-{
-    u32 mem_max_mb;
-    obj profiles.[small, med, large] = {
-        u32 render_distance;
-        u32 graphics_level = 0;
-    }
-    string profiles.small.name = "Profile Small";
-    u8 some_cfg_outside_of_profiles;
+u32 mem_max_mb;
+obj profiles.[small, med, large] = {
+    u32 render_distance;
+    u32 graphics_level = 0;
 }
+string profiles.small.name = "Profile Small";
+u8 some_cfg_outside_of_profiles;
 ```
 
 compiles to
@@ -375,7 +373,9 @@ Imem_max_mb;oprofiles>osmall,med,large>Irender_distance;Igraphics_level=0<osmall
 - **SHA-256, not a faster hash** (Decided). The hash only tells data compiled for one template from data compiled for another, so any good hash would do: with 96 bits, two templates match by chance about once in 2⁹⁶. SHA-256 is already in the standard library, where xxh3 isn't yet, and every language computes it, so a tool in another language can check a compiled config's header. Its speed doesn't matter: it hashes a few hundred bytes, once, when a template or config is compiled, and `read` hashes nothing.
 - **It is a check, not a protection.** The hash isn't secret: it's in the program and in every compiled config. Anyone who can write a compiled config can give it the right header, so a hash can't stop a forged one; configs that must not be altered would need a key, a MAC or a signature, which is open (§9).
 
-**The `public` functions come with it** (Decided): after the settings, the functions a config can call, and the `local` functions and values they use, so `compile` needs nothing but the string. How they're written in it is open (§9).
+**The `public` functions come with it** (Decided): the functions a config can call, and the `local` functions they call, so `compile` needs nothing but the string (below).
+
+**No template line numbers** (Decided). They would lengthen the string a programmer pastes, and an error can say what it needs without them: "`profiles.medium.render_distance` is a u8" (§6.2).
 
 **Items and terminators.** The string lists the template's settings and objects in order. Every item is ended by one of three terminators, which says where the next item is:
 
@@ -399,6 +399,7 @@ Imem_max_mb;oprofiles>osmall,med,large>Irender_distance;Igraphics_level=0<osmall
 | `l`, `L` | `i64`, `u64` | | `t` | `string` |
 | `x`, `X` | `i128`, `u128` | | `o` | an object |
 | | | | `e` | a value of an enum |
+| | | | `m` | a function (below) |
 
 - **The letters are Java's where it has the type**, as its class files write field types: `b` byte, `s` short, `i` int, `l` long, `f` float, `d` double, `z` boolean. Java has no unsigned integers, so a capital letter is the unsigned type of the same width, and `x` is the 128-bit one. `t` is text and `o` an object.
 - **The type is always one character**, so a reader knows where it ends; flags are punctuation, and a name starts with a letter or `_`.
@@ -423,19 +424,17 @@ Imem_max_mb;oprofiles>osmall,med,large>Irender_distance;Igraphics_level=0<osmall
 A template using every form:
 
 ```
-{
-    enum u32 renderDists {1, 2, 4, 8, 12, 16}
-    public string prefix = "Profile ";
-    string[] hosts = ["alpha", "beta"];
-    u16[][] ranges;
-    obj[] servers = {
-        string host;
-        u16 port = 80;
-    }
-    obj profiles.* = {
-        renderDists render_distance = 8;
-        bool vsync = true;
-    }
+enum u32 renderDists {1, 2, 4, 8, 12, 16}
+public string prefix = "Profile ";
+string[] hosts = ["alpha", "beta"];
+u16[][] ranges;
+obj[] servers = {
+    string host;
+    u16 port = 80;
+}
+obj profiles.* = {
+    renderDists render_distance = 8;
+    bool vsync = true;
 }
 ```
 
@@ -443,8 +442,39 @@ A template using every form:
 I|renderDists=1,2,4,8,12,16;t$prefix="Profile ";t#hosts="alpha","beta";S##ranges;o#servers>thost;Sport=80<o%profiles>e0render_distance=8;zvsync=1
 ```
 
+**Functions** (Decided: as their source; the details Proposed) are items with the type letter `m`, as Java's class files call them methods:
+
+```
+m$addStringsButPublic="string(string a,string b){return \"${a}${b}\";}"
+```
+
+- **The value is the declaration after the name**, its result type, parameters and body, as a quoted string. `compile` parses it with the parser it reads templates with, so there is no second format to read.
+- **The source is compacted**: comments go, and so does every space that separates nothing.
+- **`$` marks the ones a config can call.** A `local` function a public one calls comes without it, and a config can't call it.
+- **A `local` value a function reads is written into its source as a literal** when the template is compiled. `local` values aren't otherwise in the string, so this keeps them out of it; a `public` one is there already, as a `$` item.
+
+**Default entries and elements** (Proposed) come after the fields of the object they belong to:
+
+```
+obj profiles.* = { u8 render_distance; u8 graphics_level = 0; }
+profiles."default" = { render_distance = 8; }
+obj[] servers = { string host; u16 port = 80; }
+servers = [{ host = "a"; }, { host = "b"; port = 8443; }];
+string env.*;
+env."PATH" = "/usr/bin";
+```
+
+```
+o%profiles>Brender_distance;Bgraphics_level=0;"default">render_distance=8<<o#servers>thost;Sport=80;>host="a"<>host="b";port=8443<<t%env="PATH"="/usr/bin"
+```
+
+- **A default entry is its key, quoted, ended by `>`**, with its values inside.
+- **A default element is an empty item ended by `>`**, since an element has no name. Elsewhere an empty item ends only with `<`.
+- **Inside either, an item is `name=value` with no type letter**: the object's fields give the types. Fields left out take the fields' defaults, and a required field left out is an error when the template is compiled.
+- **Entries that aren't objects list `"key"=value` pairs**, separated by commas, as an array lists its values: `t%env="PATH"="/usr/bin","HOME"="/root"`.
+
 **Reading it**:
-- **A reader rejects** a setting ended by `>`, an object ended by `;` or `<`, an empty item ended by `;` or `>`, a `<` at the top level, a letter that isn't a type, flags out of order, an enum number with no definition, and a value that doesn't fit its type.
+- **A reader rejects** a setting ended by `>`, an object ended by `;` or `<`, an empty item ended by `;`, or by `>` outside an array of objects, a `<` at the top level, a letter that isn't a type, flags out of order, an enum number with no definition, and a value that doesn't fit its type.
 - **In memory, the string is read once** into the nodes a config is checked against, which are in the same order: a node's subtree is the items between its `>` and the matching `<`. Nothing reads the string itself while the config is used.
 - **A command prints it back as a template** (Proposed), for reading one while debugging.
 
@@ -482,13 +512,11 @@ Compiling a config gives a second file: its values as raw bits, with no names, t
 The config
 
 ```
-{
-    mem_max_mb = 2048;
-    profiles.small.render_distance = 16;
-    profiles.med.render_distance = 32;
-    profiles.large.render_distance = 64;
-    some_cfg_outside_of_profiles = 5;
-}
+mem_max_mb = 2048;
+profiles.small.render_distance = 16;
+profiles.med.render_distance = 32;
+profiles.large.render_distance = 64;
+some_cfg_outside_of_profiles = 5;
 ```
 
 of the template in §7.3 compiles to 342 bits, 43 bytes:
@@ -523,9 +551,6 @@ of the template in §7.3 compiles to 342 bits, 43 bytes:
 - **Ranges**, the counterpart of enums for an interval: a port from 1024 to 65535 without listing every value.
 - **Optional settings**, with no value and not required, and how a program sees one.
 - **Templates that import other templates**, and whether a config can have its own `local` helpers.
-- **Whether the outer `{ }` are needed**, since a file is one object.
-- **What the compiled template doesn't write yet** (§7.3): entries a template gives under `.*`, elements an array of objects has by default, and template line numbers, so that errors can still name the template line that explains them.
-- **How the compiled template writes the `public` functions** (§7.3): their source, compacted, as items with a type letter of their own, or a form made for interpreting.
 - **A `config.load` that does both steps**: compile when the text is newer or `read` says `OUT_OF_DATE`, then read, so a program that compiles its own config needs one call.
 - **Signed configs**, for configs that must not be altered: a MAC or a signature in the compiled data's header, and where its key comes from.
 - **Environment variables**: none, for reproducible configs, or read through a `public` function the program provides.
