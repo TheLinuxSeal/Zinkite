@@ -201,6 +201,7 @@ again skips the C compiler. That is `$CC` if set, then clang, then gcc.
 | [`GRAMMAR.md`](GRAMMAR.md) | the grammar |
 | [`REFERENCES.md`](REFERENCES.md) | the reference rules the compiler checks |
 | [`STDLIB.md`](STDLIB.md) | the standard library |
+| [`CONFIG.md`](CONFIG.md) | a configuration language in Zinkite's syntax: templates with typed settings, filled in by configs (draft) |
 | [`compiler/README.md`](compiler/README.md) | the compiler: what it covers, how it's laid out |
 | [`examples/`](examples) | example programs, and `NOTES.md` on what writing them showed |
 | [`bench/`](bench) | C prototypes of the layouts, with the measurements that chose them |
