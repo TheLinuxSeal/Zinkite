@@ -296,11 +296,49 @@ game.zc: error: `max_mem_mb` isn't set
 ## 7. Programs
 
 ### 7.1 Reading a config (Proposed)
-- **The program decodes the compiled data (§7.4) into a `zink.data` tree** (`STDLIB.md` §9.2), the one JSON, TOML and YAML are parsed into. Every program and tool that reads those reads this too, and converting a config to JSON is a tree written back out.
+- **The program decodes the compiled data (§7.4) with `config.read` (§7.2) into a `zink.data` tree** (`STDLIB.md` §9.2), the one JSON, TOML and YAML are parsed into. Every program and tool that reads those reads this too, and converting a config to JSON is a tree written back out.
 - **Generated classes come later**: a Zinkite class per `obj`, filled in by field name, so a program gets `cfg.profiles.small.render_distance` with its type checked at compile time. This needs what STDLIB §11 leaves open as "reading into classes".
 
-### 7.2 Where it lives (Proposed)
-- **A package of the standard library**, written in Zinkite, as `zink.json` is. Implementing it in Zinkite also tests the compiler on a lexer, a parser, a checker and an evaluator.
+### 7.2 `zink.config` and `zink config` (Decided: the package, `compile`, `read` and the command; the signatures Proposed)
+**A package of the standard library**, `zink.config`, written in Zinkite as `zink.json` is. It compiles configs and reads compiled data, and the `zink config` command uses it, so a program and the command compile alike.
+
+```
+import zink.config.*;
+
+// A config into its compiled data (§7.4), header included. Reads the config, and the template it
+// names (§3.2) or the one given; INVALID, with every error appended to `errors` in the compiler's
+// style; a file that can't be read fails with its status, as File.readAll does.
+void config.compile(string configPath, u8[..>]& data, u8[..>]& errors)
+void config.compile(string configPath, string templatePath, u8[..>]& data, u8[..>]& errors)
+
+// A template file's compiled template (§7.3), for a program to hold as a constant; INVALID as above.
+u8[.] config.compileTemplate(string templatePath, u8[..>]& errors)
+
+// Compiled data into a tree, through the compiled template the program holds. OUT_OF_DATE when
+// the header names another template, so the config needs compiling again; INVALID when the data
+// is malformed (§7.4).
+Value config.read(string compiledTemplate, string data, Node[..>]& tree, u8[..>]& strings)
+```
+
+- **`compile` reads files, and `read` takes bytes.** Compiling follows a config's `template` line, and its errors name both files, as `game.zc:8:39` and `game.zt:14`. Compiled data can come from anywhere: a file, a resource, a network.
+- **Only `compile` runs template code.** It has the template's source, so it evaluates the template and calls the `public` functions a config uses by interpreting them. `read` decodes bits and nothing else.
+- **A program that only reads carries no compiler.** Dead-code elimination drops whatever it doesn't call, so `config.read` alone brings in a decoder, not the parser and the interpreter.
+- **`OUT_OF_DATE` is the status the graphics bindings use** when a swapchain must be rebuilt (`STDLIB.md` §1.4): here too it means "made for something that has since changed; make it again".
+- **A program can compile its own config** when its text is newer than its compiled data, or when `read` fails with `OUT_OF_DATE`, so its users only ever edit text. The template file then ships with the program. If it doesn't match the compiled template the program holds, compiling again can't help, and the program reports it.
+
+**The command** runs the same code:
+
+```
+zink config compile game.zc                  // writes the compiled data beside it
+zink config compile game.zc -o out.zcd       // or where -o says
+zink config compile --template game.zt game.zc
+zink config template game.zt                 // prints the compiled template (Proposed)
+zink config show game.zcd --template game.zt // prints compiled data as a config, to read it (Proposed)
+```
+
+- **`compile` prints the errors** `config.compile` appended, and exits with 1 when there are any.
+- **`template` prints the compiled template**, for a program to hold as a constant. **`show` decodes compiled data** and prints it back as a config, since raw bits can't be read otherwise.
+- **The data's file extension** is a placeholder, as the others are (§9).
 
 ### 7.3 The compiled template (Decided, except where marked)
 When the program is built, its template is evaluated, and what a config needs from it, the settings with their types and defaults, is written as one string. The program holds that string as a constant, and the library reads a config against it, with no template parser or evaluator at run time and no need to embed a file.
@@ -473,6 +511,7 @@ of the template in §7.3 compiles to 342 bits, 43 bytes:
 - **Templates that import other templates**, and whether a config can have its own `local` helpers.
 - **Whether the outer `{ }` are needed**, since a file is one object.
 - **What the compiled template doesn't write yet** (§7.3): entries a template gives under `.*`, elements an array of objects has by default, and template line numbers, so that errors can still name the template line that explains them.
-- **Who compiles a config, and when** (§7.4). The program itself, whenever the config's text is newer than its compiled data or the header names another template, so users only ever edit text; or a separate `zink config compile` step, which keeps programs smaller. Whichever does it runs the template's `public` functions a config calls, so the program needs them compiled in only in the first case. The first is recommended.
+- **How the compiled template gets into a program** (§7.2): printed by `zink config template` and kept in the source as a constant, or made by the compiler from the template file while it builds the program, so the two can't drift apart.
+- **A `config.load` that does both steps**: compile when the text is newer or `read` says `OUT_OF_DATE`, then read, so a program that compiles its own config needs one call.
 - **The header's hash**: xxh3 once `hash.xxh3` exists, or the first 64 bits of a SHA-256.
 - **Environment variables**: none, for reproducible configs, or read through a `public` function the program provides.

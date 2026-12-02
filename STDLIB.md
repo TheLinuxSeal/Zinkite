@@ -24,6 +24,7 @@
 | `zink.data` | the shared parsed tree: `Node`, `Value`, `Entry`, `Kind`, `ParseError`, `Parser`, `DataWriter`; `TreeBuilder` later | v1 | 9.2, 9.7 |
 | `zink.json` | `JsonParser`, `JsonReader`, `JsonEvent`, `JsonToken`, `JsonWriter`, `json`; JSON5 later | v1 | 9.3, 9.4 |
 | `zink.toml` | `TomlParser`, `toml` | later | 9.5 |
+| `zink.config` | `config`: compiling configs of the config language and reading their compiled data (`CONFIG.md` §7.2) | later | — |
 | `zink.yaml` | `YamlParser`, `yaml` | later | 9.6 |
 | `zink.glob`, `zink.regex` | `glob`, `Regex` | later | 9.9 |
 | `zink.thread` | `thread`, `Worker`, and the built-in `queue<T>` | v1 | 10.3 |
@@ -93,7 +94,7 @@ DESIGN §7.7 lists them too.
 | `TYPE` | 197 | Zinkite | Wrong kind of value: `asI64()` on a string | tree accessors (§9.2), `finish()` on writers (§9.7) |
 | `NO_MEMORY` | 12 | `ENOMEM` | Cannot allocate memory | the graphics bindings, when host or GPU memory runs out (§10.6) |
 | `GPU` | 198 | Zinkite | A graphics API call failed; the binding gives the exact code | `vendor.gl`, `vendor.vulkan` (§10.6) |
-| `OUT_OF_DATE` | 199 | Zinkite | The window's surface changed, so the swapchain must be rebuilt | `vendor.vulkan` (§10.6) |
+| `OUT_OF_DATE` | 199 | Zinkite | Made for something that has since changed, so it must be made again | `vendor.vulkan` (§10.6); `config.read`, for data compiled for another template (`CONFIG.md` §7.2) |
 | `ABANDONED` | 200 | Zinkite | Abandoned: a failure inside wasn't read | `@a` beside `@^`, `@\|` or `@*`, for a call a failure nothing read inside it stopped (DESIGN §7.3) |
 
 - **Malformed input fails with `INVALID`**: bad JSON, an unterminated CSV quote, a bad glob pattern. `i64.parse("abc")` already does the same. The parser's `ParseError` says where.

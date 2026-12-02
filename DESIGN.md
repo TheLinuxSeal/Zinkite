@@ -1036,7 +1036,7 @@ if (err) {
   | `POSITION` | 196 | A position out of range, such as a cursor moved past the end |
   | `TYPE` | 197 | Wrong kind of value: `asI64()` on a string in a parsed tree (`STDLIB.md` §9.2) |
   | `GPU` | 198 | A graphics API call failed (`STDLIB.md` §10.6) |
-  | `OUT_OF_DATE` | 199 | A window's surface changed, so the swapchain must be rebuilt (`STDLIB.md` §10.6) |
+  | `OUT_OF_DATE` | 199 | Made for something that has since changed, so it must be made again: a swapchain after its window's surface changed (`STDLIB.md` §10.6), compiled config data after its template did (`CONFIG.md` §7.2) |
   | `ABANDONED` | 200 | The call didn't finish: a failure nothing read inside it stopped it, and `@^` caught that (§7.3, §7.6) |
 
 - **The numbers are Linux's generic table**, which x86-64, AArch64 and RISC-V share. A port to a system with other numbers would translate its errors into these.
