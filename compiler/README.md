@@ -34,6 +34,7 @@ zink run [-O] FILE [args]   compile into the cache if needed, then run the progr
 zink FILE [args]            the same, for `#!/usr/bin/env zink`
 zink build FILE -o OUT      compile to an executable with the system C compiler at -O2
 zink c FILE                 print the generated C
+zink config ...             compile templates and configs of the config language (CONFIG.md §7.2)
 zink cache clean            empty the cache (`~/.cache/zink`)
 zink check FILE...          parse and type-check each file as its own program
 zink parse FILE...          report syntax errors, with the line and a caret

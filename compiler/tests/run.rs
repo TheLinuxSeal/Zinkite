@@ -8562,12 +8562,12 @@ void main() {
          1:86: `pub` can only be read, not set\n\
          1:100: `extra` isn't a setting of the template\n\
          1:11: `small` is a u8, and 300 doesn't fit in it\n\
-         1:1: `needed` isn't set\n\
+         `needed` isn't set\n\
          1:24: `dist` is a renderDists, which is 1, 2, 4, 8, 12 or 16, and this is 10\n\
          1:33: `q` is a quality, which is \"low\" or \"high\", and this is \"mid\"\n\
          1:61: `servers[0].host` is a string, and this is an integer\n\
          1:74: `servers[1].port` isn't a setting of the template\n\
-         1:65: `servers[1].host` isn't set\n\
+         `servers[1].host` isn't set\n\
          errors: encode INVALID\n"
     );
 }
@@ -8957,4 +8957,78 @@ void main() {
          \x20   local u8 w(u8 x) { while (true) { } return x; }\n\
          \x20                      ^\n"
     );
+}
+
+/// `zink config` (CONFIG.md §7.2), run as a user runs it: `template` prints the compiled
+/// template, `compile` finds the template through the config's `template` line and writes the
+/// data beside the config, `show` prints the data as a config, which compiles to the same
+/// bytes, and errors go to stderr with exit status 1.
+#[test]
+fn zink_config_command() {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("zink-config-test-{}", std::process::id()));
+    let cache = dir.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let template = "local string prefix = \"Profile \";\n\
+                    public string join(string a, string b) {\n    return \"${a}${b}\";\n}\n\
+                    u32 max_mem_mb;\n\
+                    obj profiles.[small, max] = {\n    u8 render_distance;\n    u8 graphics_level = 0;\n}\n\
+                    string profiles.small.name = \"${prefix}Small\";\n";
+    let cfg = "template \"game.zt\";\n\nmax_mem_mb = 2048;\nprofiles.small.render_distance = 16;\n\
+               profiles.max = {\n    render_distance = 64;\n}\n";
+    std::fs::write(dir.join("game.zt"), template).unwrap();
+    std::fs::write(dir.join("game.zc"), cfg).unwrap();
+    std::fs::write(
+        dir.join("bad.zc"),
+        "max_mem_mb = 1;\nprofiles.max.render_distance = 300;\n",
+    )
+    .unwrap();
+    let zink = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_zink"))
+            .arg("config")
+            .args(args)
+            .current_dir(&dir)
+            .env("XDG_CACHE_HOME", &cache)
+            .output()
+            .unwrap()
+    };
+    let t = zink(&["template", "game.zt"]);
+    let printed = String::from_utf8_lossy(&t.stdout).to_string();
+    assert!(t.status.success(), "{}", String::from_utf8_lossy(&t.stderr));
+    assert_eq!(
+        &printed[16..],
+        "m$join=\"string(string a,string b){return\\\"\\${a}\\${b}\\\";}\";Imax_mem_mb;oprofiles>osmall,max>Brender_distance;Bgraphics_level=0<osmall>tname=\"Profile Small\"\n"
+    );
+    let c = zink(&["compile", "game.zc"]);
+    assert!(c.status.success(), "{}", String::from_utf8_lossy(&c.stderr));
+    let data = std::fs::read(dir.join("game.zcd")).unwrap();
+    assert_eq!(&data[0..4], b"ZCD\x01");
+    let s = zink(&["show", "game.zcd", "--template", "game.zt"]);
+    let shown = String::from_utf8_lossy(&s.stdout).to_string();
+    assert_eq!(
+        shown,
+        "max_mem_mb = 2048;\nprofiles = {\n    small = {\n        render_distance = 16;\n        graphics_level = 0;\n        name = \"Profile Small\";\n    }\n    max = {\n        render_distance = 64;\n        graphics_level = 0;\n    }\n}\n"
+    );
+    std::fs::write(dir.join("shown.zc"), &shown).unwrap();
+    let again = zink(&[
+        "compile",
+        "shown.zc",
+        "--template",
+        "game.zt",
+        "-o",
+        "again.zcd",
+    ]);
+    assert!(
+        again.status.success(),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    assert_eq!(std::fs::read(dir.join("again.zcd")).unwrap(), data);
+    let bad = zink(&["compile", "bad.zc", "--template", "game.zt"]);
+    assert_eq!(bad.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&bad.stderr),
+        "bad.zc: error: `profiles.small.render_distance` isn't set\nbad.zc:2:32: error: `profiles.max.render_distance` is a u8, and 300 doesn't fit in it\n    profiles.max.render_distance = 300;\n                                   ^\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

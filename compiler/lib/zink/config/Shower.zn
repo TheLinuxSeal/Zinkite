@@ -1,0 +1,108 @@
+package zink.config;
+
+import zink.data.*;
+
+// Compiled data printed as a config (CONFIG.md §7.2): every setting assigned, so compiling
+// what it prints against the same template gives the same data. The schema says which keys
+// are entries, written quoted, and which are fields.
+class Shower {
+    // An object's settings, from the tree v, one assignment a line, indented by depth.
+    static void object(Schema& sc, i64 obj, Value v, i64 depth, u8[..>]& out) {
+        i64 c = sc.nodes[obj].first;
+        while (c >= 0) {
+            SNode n = sc.nodes[c];
+            if ((n.kind == SKind.SETTING || n.kind == SKind.OBJECT) && !n.pub) {
+                Value f = v.get(n.name);
+                if (n.entries) {
+                    for (Entry e : f.entries()) {
+                        indent(depth, out);
+                        out.append(n.name);
+                        out +> '.';
+                        Text.quote(e.key, out);
+                        assign(sc, c, n.dims, e.value, depth, out);
+                    }
+                } else {
+                    indent(depth, out);
+                    out.append(n.name);
+                    assign(sc, c, n.dims, f, depth, out);
+                }
+            }
+            c = n.next;
+        }
+    }
+
+    // ` = value;`, or ` = {` and the fields of an object, after a setting's name.
+    static void assign(Schema& sc, i64 s, i64 dims, Value v, i64 depth, u8[..>]& out) {
+        SNode n = sc.nodes[s];
+        if (n.letter == 'o' && dims == 0) {
+            out.append(" = {\n");
+            object(sc, s, v, depth + 1, out);
+            indent(depth, out);
+            out.append("}\n");
+            return;
+        }
+        out.append(" = ");
+        value(sc, s, dims, v, out);
+        out.append(";\n");
+    }
+
+    // A value as a literal: arrays in brackets, objects as `{ a = 1; b = 2; }`.
+    static void value(Schema& sc, i64 s, i64 dims, Value v, u8[..>]& out) {
+        if (dims > 0) {
+            out +> '[';
+            bool first = true;
+            for (Value e : v.items()) {
+                if (!first) {
+                    out.append(", ");
+                }
+                first = false;
+                value(sc, s, dims - 1, e, out);
+            }
+            out +> ']';
+            return;
+        }
+        SNode n = sc.nodes[s];
+        if (n.letter == 'o') {
+            out +> '{';
+            i64 c = n.first;
+            while (c >= 0) {
+                SNode f = sc.nodes[c];
+                if ((f.kind == SKind.SETTING || f.kind == SKind.OBJECT) && !f.pub) {
+                    if (f.entries) {
+                        for (Entry e : v.get(f.name).entries()) {
+                            out +> ' ';
+                            out.append(f.name);
+                            out +> '.';
+                            Text.quote(e.key, out);
+                            out.append(" = ");
+                            value(sc, c, f.dims, e.value, out);
+                            out +> ';';
+                        }
+                    } else {
+                        out +> ' ';
+                        out.append(f.name);
+                        out.append(" = ");
+                        value(sc, c, f.dims, v.get(f.name), out);
+                        out +> ';';
+                    }
+                }
+                c = f.next;
+            }
+            out.append(" }");
+            return;
+        }
+        if (v.kind() == Kind.STRING) {
+            string t @_ = v.asString();
+            Text.quote(t, out);
+            return;
+        }
+        string t @_ = v.text();
+        out.append(t);
+    }
+
+    static void indent(i64 depth, u8[..>]& out) {
+        for (i64 i = 0; i < depth; i++) {
+            out.append("    ");
+        }
+    }
+}

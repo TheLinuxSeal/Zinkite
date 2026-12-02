@@ -1,0 +1,185 @@
+// `zink config`: the config language's command (CONFIG.md §7.2). It is built into the zink
+// binary, compiled into zink's cache the first time it runs, and uses zink.config as any
+// program can.
+import zink.config.*;
+import zink.io.*;
+
+void usage() {
+    errprintln("usage: zink config <command> [arguments]");
+    errprintln("");
+    errprintln("commands:");
+    errprintln("  zink config template TEMPLATE                   print a template's compiled template, to paste into a program");
+    errprintln("  zink config compile CONFIG [-o OUT] [--template TEMPLATE]");
+    errprintln("                                                   compile a config, against the template its `template` line names,");
+    errprintln("                                                   to OUT, or beside it: game.zc to game.zcd");
+    errprintln("  zink config show DATA --template TEMPLATE       print compiled data as a config");
+}
+
+void main(string[.] args) {
+    if (args.len == 0) {
+        usage();
+        return #2;
+    }
+    string command = args[0];
+    if (command == "template") {
+        if (args.len != 2) {
+            usage();
+            return #2;
+        }
+        u8[..>] errors = [];
+        u8[.] tpl @bad = config.compileTemplate(args[1], errors);
+        if (bad != 0) {
+            errprint(errors);
+            return #1;
+        }
+        println(tpl);
+        return;
+    }
+    if (command == "compile" || command == "show") {
+        u8[..>] out = [];
+        u8[..>] template = [];
+        u8[..>] file = [];
+        i64 i = 1;
+        while (i < args.len) {
+            if ((args[i] == "-o" && command == "compile") || args[i] == "--template") {
+                if (i + 1 >= args.len) {
+                    errprintln("zink config: `${args[i]}` needs a path after it");
+                    return #2;
+                }
+                if (args[i] == "-o") {
+                    out.append(args[i + 1]);
+                } else {
+                    template.append(args[i + 1]);
+                }
+                i += 2;
+                continue;
+            }
+            if (args[i].startsWith("-") || file.len > 0) {
+                usage();
+                return #2;
+            }
+            file.append(args[i]);
+            i++;
+        }
+        if (file.len == 0) {
+            usage();
+            return #2;
+        }
+        if (command == "show") {
+            return ## show(file, template);
+        }
+        return ## compile(file, template, out);
+    }
+    errprintln("zink config: unknown command `${command}`");
+    usage();
+    return #2;
+}
+
+// A config into compiled data, against its template: the one --template names, or the one its
+// `template` line does, relative to the config.
+void compile(string file, string templateArg, string outArg) {
+    u8[..>] template = [];
+    if (templateArg.len > 0) {
+        template.append(templateArg);
+    } else {
+        u8[..>] named = [];
+        u8 st = @templateLine(file, named);
+        if (st != 0) {
+            return #st;
+        }
+        template.append(path.join(path.dir(file), named));
+    }
+    u8[..>] errors = [];
+    u8[.] tpl @bad = config.compileTemplate(template, errors);
+    if (bad != 0) {
+        errprint(errors);
+        return #1;
+    }
+    u8[..>] data = [];
+    u8 st = @config.compile(file, tpl, data, errors);
+    if (st != 0) {
+        errprint(errors);
+        return #1;
+    }
+    u8[..>] out = [];
+    if (outArg.len > 0) {
+        out.append(outArg);
+    } else if (file.endsWith(".zc")) {
+        out.append("${file}d");
+    } else {
+        out.append("${file}.zcd");
+    }
+    u8 wr = @File.writeAll(out, data);
+    if (wr != 0) {
+        errprintln("zink config: can't write ${out}: ${status.message(wr)}");
+        return #1;
+    }
+}
+
+// The path in a config's `template "path";` line, which comes first, after any comments.
+void templateLine(string file, u8[..>]& named) {
+    u8[..>] text = [];
+    u8 rd = @File.readAll(file, text);
+    if (rd != 0) {
+        errprintln("${file}: ${status.message(rd)}");
+        return #1;
+    }
+    i64 i = 0;
+    while (i < text.len) {
+        if (text[i].isSpace()) {
+            i++;
+        } else if (text[i:text.len].startsWith("//")) {
+            while (i < text.len && text[i] != 10) {
+                i++;
+            }
+        } else if (text[i:text.len].startsWith("/*")) {
+            i64 end @missing = text.find("*/", i + 2);
+            i = missing != 0 ? text.len : end + 2;
+        } else {
+            break;
+        }
+    }
+    string rest = text[i:text.len];
+    if (!rest.startsWith("template")) {
+        errprintln("${file}: error: the config doesn't start with `template \"path\";`, so give its template with --template");
+        return #2;
+    }
+    i64 q @noQuote = rest.find("\"");
+    i64 close @missing = rest.find("\"", noQuote != 0 ? 0 : q + 1);
+    if (noQuote != 0 || missing != 0 || rest[q + 1:close].contains("\\")) {
+        errprintln("${file}: error: expected the template's path, as a string with no escapes, after `template`");
+        return #1;
+    }
+    named.append(rest[q + 1:close]);
+}
+
+// Compiled data printed as a config.
+void show(string file, string template) {
+    if (template.len == 0) {
+        errprintln("zink config: `show` needs the template: --template TEMPLATE");
+        return #2;
+    }
+    u8[..>] errors = [];
+    u8[.] tpl @bad = config.compileTemplate(template, errors);
+    if (bad != 0) {
+        errprint(errors);
+        return #1;
+    }
+    u8[..>] data = [];
+    u8 rd = @File.readAll(file, data);
+    if (rd != 0) {
+        errprintln("${file}: ${status.message(rd)}");
+        return #1;
+    }
+    u8[..>] out = [];
+    u8 st = @config.show(tpl, data, out);
+    if (st == status.OUT_OF_DATE) {
+        errprintln("${file}: compiled for another template, or by another version of zink; compile its config again");
+        return #1;
+    }
+    if (st != 0) {
+        errprintln("${file}: not compiled data, or damaged");
+        return #1;
+    }
+    print(out);
+}

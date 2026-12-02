@@ -102,6 +102,7 @@ lib! {
     "zink.config", "zink/config/Values.zn";
     "zink.config", "zink/config/Templates.zn";
     "zink.config", "zink/config/Printer.zn";
+    "zink.config", "zink/config/Shower.zn";
     "zink.csv", "zink/csv/CsvReader.zn";
     "zink.csv", "zink/csv/CsvWriter.zn";
 }

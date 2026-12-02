@@ -179,6 +179,39 @@ pub fn cached(c: &str, optimize: bool) -> Result<PathBuf, String> {
     Ok(exe)
 }
 
+/// The cached executable of a program built into `zink`, such as `zink config`'s, found by
+/// its name and source and by this `zink` binary, so a rebuilt `zink` builds it again. Its C
+/// is made only when it isn't cached yet, which saves generating it on every run.
+pub fn cached_tool(
+    name: &str,
+    source: &str,
+    make_c: impl FnOnce() -> Result<String, String>,
+) -> Result<PathBuf, String> {
+    let cc = c_compiler()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut h);
+    source.hash(&mut h);
+    flags(&cc, true).hash(&mut h);
+    cc.hash(&mut h);
+    env!("CARGO_PKG_VERSION").hash(&mut h);
+    if let Ok(me) = std::env::current_exe()
+        && let Ok(m) = std::fs::metadata(&me)
+    {
+        m.len().hash(&mut h);
+        m.modified().ok().hash(&mut h);
+    }
+    let dir = cache_dir()?;
+    let exe = dir.join(format!("{}-{:016x}", name, h.finish()));
+    if exe.exists() {
+        return Ok(exe);
+    }
+    let c = make_c()?;
+    let tmp = dir.join(format!(".tmp-{}-{:016x}", std::process::id(), h.finish()));
+    compile(&c, &tmp, true)?;
+    std::fs::rename(&tmp, &exe).map_err(|e| format!("can't write {}: {}", exe.display(), e))?;
+    Ok(exe)
+}
+
 /// Replaces this process with the program, so it keeps the process id, the standard
 /// streams, signals and the exit status (DESIGN §14.4).
 pub fn exec(exe: &Path, args: &[String]) -> String {

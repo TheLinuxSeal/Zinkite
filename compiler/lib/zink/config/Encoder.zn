@@ -168,7 +168,12 @@ class Encoder {
             }
             return;
         }
+        // A setting not given has no place of its own: what holds it may be anywhere.
+        i64 saved = ((i64) o.line << 32) | (i64) o.column;
+        o.line = 0;
+        o.column = 0;
         o.fail("isn't set");
+        o.back(saved);
     }
 
     // A `.*` setting: the template's default entries, merged with v's entries of the same

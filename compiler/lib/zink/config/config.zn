@@ -133,6 +133,21 @@ public class config {
         data.append(o.data);
     }
 
+    // Compiled data printed as a config, every setting assigned, appended to out: what
+    // `zink config show` prints (CONFIG.md §7.2). Compiling it against the same template
+    // gives the same data. OUT_OF_DATE and INVALID as read gives them.
+    public static void show(string compiledTemplate, string data, u8[..>]& out) {
+        u8[..>] strings = [];
+        Node[..>] tree = [];
+        Value v @bad = read(compiledTemplate, data, tree, strings);
+        if (bad != 0) {
+            return #bad;
+        }
+        Schema sc = new Schema();
+        @_ = sc.load(compiledTemplate[16:compiledTemplate.len]);
+        Shower.object(sc, 0, v, 0, out);
+    }
+
     // Problems in the compiler's style: `game.zc:7:35: error: ...`, then the line and a caret
     // under the place; `game.zc: error: ...` for one with no place.
     static void report(Problem[:] problems, string messages, string path, string src, u8[..>]& out) {

@@ -710,6 +710,7 @@ The compiler is one command, `zink` ([DESIGN §14.4](../DESIGN.md#144-command-li
 | `zink build FILE -o OUT` | compile to an executable at `OUT`, with the C compiler at `-O2` |
 | `zink check FILE...` | parse and type-check each file as a program of its own |
 | `zink c FILE` | print the C generated for a program |
+| `zink config ...` | compile templates and configs of the config language, and show compiled data ([CONFIG.md §7.2](../CONFIG.md#72-zinkconfig-and-zink-config-decided-the-package-compile-read-and-the-command-the-signatures-proposed)) |
 | `zink parse [--tree] FILE...` | parse each file and report syntax errors; `--tree` prints the syntax tree |
 | `zink lex FILE` | print the tokens of a file |
 | `zink cache clean` | empty the cache |

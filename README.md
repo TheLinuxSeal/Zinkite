@@ -186,6 +186,7 @@ zink FILE [args]            the same, for #!/usr/bin/env zink
 zink build FILE -o OUT      build an executable at -O2
 zink check FILE...          type-check without building
 zink c FILE                 print the generated C
+zink config ...             compile templates and configs of the config language (CONFIG.md)
 ```
 
 `zink run` caches each built executable in `~/.cache/zink`, so running a script

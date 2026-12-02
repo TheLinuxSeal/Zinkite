@@ -27,6 +27,7 @@
               ./compiler/src
               ./compiler/lib
               ./compiler/runtime
+              ./compiler/tools
               ./compiler/tests
             ]
             ++ more
@@ -44,7 +45,8 @@
           pname = "zink";
           version = (lib.importTOML ./compiler/Cargo.toml).package.version;
 
-          # The standard library and the runtime header are compiled into the binary.
+          # The standard library, the runtime header and `zink config`'s program are compiled
+          # into the binary.
           src = source [ ];
           sourceRoot = "source/compiler";
           cargoLock.lockFile = ./compiler/Cargo.lock;

@@ -16,6 +16,7 @@ commands:
   zink build FILE -o OUT        compile to an executable, with the system C compiler at -O2
   zink check FILE...            parse and type-check each file as its own program
   zink c FILE                   print the C generated for a program
+  zink config ...               compile templates and configs of the config language (CONFIG.md)
   zink cache clean              empty the cache
   zink parse [--tree] FILE...   parse each file and report errors; --tree prints the syntax tree
   zink lex FILE                 print the tokens of a file
@@ -49,6 +50,7 @@ fn main() -> ExitCode {
         Some("run") => run(&args[1..]),
         Some("build") => build(&args[1..]),
         Some("c") => emit_c(&args[1..]),
+        Some("config") => config(&args[1..]),
         Some("cache") if args.get(1).is_some_and(|a| a == "clean") => {
             match zink::driver::clean_cache() {
                 Ok(n) => {
@@ -159,6 +161,33 @@ fn build(args: &[String]) -> ExitCode {
     };
     match zink::driver::compile(&c, Path::new(&out), true) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("zink: {}", e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `zink config`: a Zinkite program built into `zink`, compiled into the cache the first time
+/// and run from there, as `zink run` runs any program (CONFIG.md §7.2).
+fn config(args: &[String]) -> ExitCode {
+    const TOOL: &str = include_str!("../tools/config.zn");
+    let make_c = || {
+        let file = SourceFile::new("<zink config>", TOOL.to_string());
+        let (diags, c) = zink::compile_c(std::slice::from_ref(&file));
+        c.ok_or_else(|| {
+            for d in &diags[0] {
+                eprint!("{}", diag::render(&file, d));
+            }
+            "the config command didn't compile, which is a bug in zink".to_string()
+        })
+    };
+    match zink::driver::cached_tool("config", TOOL, make_c) {
+        Ok(exe) => {
+            let e = zink::driver::exec(&exe, args);
+            eprintln!("zink: {}", e);
+            ExitCode::FAILURE
+        }
         Err(e) => {
             eprintln!("zink: {}", e);
             ExitCode::FAILURE

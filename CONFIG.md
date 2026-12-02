@@ -2,7 +2,7 @@
 
 > Companion to `DESIGN.md`. A configuration language in Zinkite's syntax: a **template** declares the settings, their types and defaults, and helper functions; a **config** fills it in. Evaluating the two gives plain data.
 > **Updated:** 2026-12-01. First version, from the sketch of 2026-11-30 and the decisions that followed it; enums added the same day. The language has no name yet (§9).
-> **Built:** `zink.config` (§7.2): `compileTemplate` and `compile`, which compile templates and configs from their source, functions included, and `read` and `encode`, which write and read compiled data. The `zink config` command comes next.
+> **Built:** `zink.config` and the `zink config` command (§7.2): compiling templates and configs from their source, functions included, and writing, reading and showing compiled data. What's still open is in §9.
 
 **Status labels**, as in `DESIGN.md`:
 - **Decided**: settled, in the sketch or in the discussion after it.
@@ -354,6 +354,11 @@ void config.compile(string configPath, string compiledTemplate, u8[..>]& data, u
 // is malformed (§7.4).
 Value config.read(string compiledTemplate, string data, Node[..>]& tree, u8[..>]& strings)
 
+// Compiled data printed as a config, every setting assigned, appended to out: what `zink config
+// show` prints. Compiling it against the same template gives the same data. OUT_OF_DATE and
+// INVALID as read gives them.
+void config.show(string compiledTemplate, string data, u8[..>]& out)
+
 // A tree's values into compiled data, against a compiled template: what compile does once a
 // config is evaluated, and a way to compile any tree that fits the template, such as one read
 // from JSON. A setting the tree doesn't give takes the template's default. INVALID, with every
@@ -361,7 +366,7 @@ Value config.read(string compiledTemplate, string data, Node[..>]& tree, u8[..>]
 void config.encode(string compiledTemplate, Value v, u8[..>]& data, u8[..>]& errors)
 ```
 
-- **Built** (2026-12-01), in Zinkite in `compiler/lib/zink/config/`: `read` and `encode`, whose bytes are checked against an encoder written separately from §7.4, and `read` against corrupted and cut data; and `compileTemplate` and `compile`, functions included. A config's data is checked to be the bytes `encode` makes from the same values written as JSON; both compilers against mutated templates and configs; and every function printed into a compiled template against parsing back. The command comes next.
+- **Built** (2026-12-01), in Zinkite in `compiler/lib/zink/config/`, with the command in `compiler/tools/config.zn`: `read` and `encode`, whose bytes are checked against an encoder written separately from §7.4, and `read` against corrupted and cut data; and `compileTemplate` and `compile`, functions included. A config's data is checked to be the bytes `encode` makes from the same values written as JSON; both compilers against mutated templates and configs; and every function printed into a compiled template against parsing back. The command is tested as a user runs it.
 
 - **The programmer pastes the compiled template in** (Decided). `zink config template game.zt` prints it, and it goes in the program's source as a constant, which both calls take:
   ```
@@ -384,11 +389,13 @@ zink config template game.zt                 // prints the compiled template, to
 zink config compile game.zc                  // writes the compiled data beside it
 zink config compile game.zc -o out.zcd       // or where -o says
 zink config compile --template game.zt game.zc
-zink config show game.zcd --template game.zt // prints compiled data as a config, to read it (Proposed)
+zink config show game.zcd --template game.zt // prints compiled data as a config, to read it
 ```
 
 - **`compile` finds the template's source** from the config's `template` line, or `--template`, and makes its compiled template with `config.compileTemplate`, then the data with `config.compile`: the two calls a program makes, in one command. It prints the errors they appended, and exits with 1 when there are any.
-- **`show` decodes compiled data** and prints it back as a config, since raw bits can't be read otherwise.
+- **`show` decodes compiled data** and prints it back as a config, since raw bits can't be read otherwise, with every setting assigned. Compiling what it prints against the same template gives the same bytes.
+- **Exit status**: 0, 1 when a template or config has errors or a file can't be read or written, 2 for a command written wrongly.
+- **The command is a Zinkite program built into `zink`**, which uses `zink.config` as any program can. The first time it runs, it's compiled into `zink`'s cache, as `zink run` compiles a program, which takes a few seconds; after that it starts in well under a tenth of one. A rebuilt `zink` compiles it again.
 - **The data's file extension** is a placeholder, as the others are (§9).
 
 ### 7.3 The compiled template (Decided, except where marked)

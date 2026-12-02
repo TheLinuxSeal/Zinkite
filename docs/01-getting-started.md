@@ -196,6 +196,7 @@ $ ./count a b c
 | `zink build FILE -o OUT` | compile to an executable at `OUT`, with the C compiler at `-O2` |
 | `zink check FILE...` | parse and type-check each file as its own program |
 | `zink c FILE` | print the C generated for a program |
+| `zink config ...` | compile templates and configs of the [config language](../CONFIG.md) |
 | `zink parse [--tree] FILE...` | report syntax errors; `--tree` prints the syntax tree |
 | `zink lex FILE` | print the tokens of a file |
 | `zink cache clean` | empty the cache |
