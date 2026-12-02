@@ -1,7 +1,7 @@
 # Zinkite Config Language (draft)
 
 > Companion to `DESIGN.md`. A configuration language in Zinkite's syntax: a **template** declares the settings, their types and defaults, and helper functions; a **config** fills it in. Evaluating the two gives plain data.
-> **Updated:** 2026-12-01. First version, from the sketch of 2026-11-30 and the decisions that followed it. The language has no name yet (§9).
+> **Updated:** 2026-12-01. First version, from the sketch of 2026-11-30 and the decisions that followed it; enums added the same day. The language has no name yet (§9).
 
 **Status labels**, as in `DESIGN.md`:
 - **Decided**: settled, in the sketch or in the discussion after it.
@@ -97,7 +97,7 @@ u8 graphics_level = 0;       // a default: the config may change it
 ```
 
 - **A setting without a value is required.** Loading fails if neither the template nor the config gives it one, with an error that names each one missing.
-- **The types are Zinkite's**: the integer and float types, `bool` and `string`, arrays of them (§4.7), and entries under keys the config chooses (§4.8). Enums are open (§9).
+- **The types are Zinkite's**: the integer and float types, `bool` and `string`, arrays of them (§4.7), entries under keys the config chooses (§4.8), and enums, which allow only some values (§4.9).
 - **Values are checked against the type as Zinkite checks literals** (DESIGN §9.1): `render_distance = 300;` is an error, since 300 doesn't fit a `u8`.
 
 ### 4.2 Objects (Decided)
@@ -215,6 +215,39 @@ env."PATH" = "/usr/bin";
 - **One object has either fields or `.*`**, not both: `obj profiles.[small]` beside `obj profiles.*` is an error.
 - **In the result, entries keep their order**: the template's first, then the config's, as they first appear. In the `zink.data` tree, an object with `.*` is an object whose keys are the entries' names, as a JSON object is.
 
+### 4.9 Enums (Decided: the syntax and its meaning; the details Proposed)
+An enum is a type whose values are a fixed set of values of another type:
+
+```
+enum u32 renderDists {1, 2, 4, 8, 12, 16}
+enum string quality {"low", "medium", "high"}
+
+obj profiles.[small, med, max] = {
+    renderDists render_distance;
+    quality textures = "medium";
+}
+```
+
+```
+profiles.small.render_distance = 8;
+profiles.max.textures = "high";
+profiles.med.render_distance = 10;     // an error: 10 isn't one of them
+```
+
+- **`enum T name {a, b, c}` declares the type** (Decided), and a field of that type takes only those values. It is written as Zinkite's and Java's enums are, `enum Color { RED, GREEN, BLUE }`, with no `=` and no `;` after the `}`, but with the underlying type first and values instead of names. `{ }` holds a set of values here, separated by commas, where a block holds declarations ending in `;`.
+- **The underlying type is a number type or `string`** (Proposed). Strings give the named choices of Java's enums, `"low"`, `"medium"` and `"high"`, written in the config as any string is.
+- **The values must fit the type, at least one is given, and none twice**, or the template is an error.
+- **The result holds the underlying value**: `render_distance` is the `u32` 8 in the `zink.data` tree, and `textures` the string `"high"`. A program sees no enum, only the value, so it reads the config as it would read JSON.
+- **An enum is a type like any other**: of a field, of an array's elements (`renderDists[] steps;`), of `.*` entries (`quality layers.*;`), and of a function's parameters and result. A default must be one of the values.
+- **A value is checked where it's given**, always while the config loads, since everything is evaluated then: a literal at its line, and a function's result where it's called, so `render_distance = scaled(3);` is an error at that line if `scaled` returns 10. Arithmetic on an enum's value gives the underlying type, which is checked again when it's assigned to an enum field.
+- **The error lists the values**:
+  ```
+  game.zc:3:32: error: 10 isn't a renderDists
+      profiles.med.render_distance = 10;
+                                     ^^
+      help: a renderDists is one of 1, 2, 4, 8, 12 and 16 (game.zt:1)
+  ```
+
 ## 5. Configs
 
 ### 5.1 Assignments (Decided)
@@ -282,7 +315,7 @@ game.zc: error: `max_mem_mb` isn't set
 - **Limits on an array's length** in the template, such as at least one host.
 - **Removing an entry** a template gave (§4.8), and limits on keys: a pattern, or a fixed list that still lets the config choose which to use.
 - **Named object types**, so one block can be used for several settings: `type Profile { ... }` and `Profile profiles.[small, medium, max];`.
-- **Enums**, such as `graphics_level` as `LOW`, `MEDIUM` or `HIGH` instead of a number.
+- **Ranges**, the counterpart of enums for an interval: a port from 1024 to 65535 without listing every value.
 - **Optional settings**, with no value and not required, and how a program sees one.
 - **Templates that import other templates**, and whether a config can have its own `local` helpers.
 - **Whether the outer `{ }` are needed**, since a file is one object.
