@@ -3,12 +3,127 @@ package zink.config;
 import zink.data.*;
 import zink.encoding.*;
 import zink.hash.*;
+import zink.io.*;
 
 // The config language's compiled data (CONFIG.md §7). A compiled template starts with 16
 // characters of base64, the first 96 bits of the SHA-256 of the rest; compiled data starts
 // with a 16-byte header, "ZCD", the format's version, 1, and those 96 bits, so that data
 // compiled for one template is never read through another.
 public class config {
+    // A template file's compiled template (CONFIG.md §7.3), its hash first, for a program to
+    // hold as a constant. INVALID, with every error appended to errors in the compiler's
+    // style; a file that can't be read fails with its status.
+    public static u8[.] compileTemplate(string templatePath, u8[..>]& errors) {
+        u8[..>] out = [];
+        u8[..>] src = [];
+        u8 rd = @File.readAll(templatePath, src);
+        if (rd != 0) {
+            errors.append("${templatePath}: ${status.message(rd)}\n");
+            return #rd out;
+        }
+        Syntax sy = new Syntax();
+        Schema sc = new Schema();
+        Ev ev = new Ev();
+        Out chk = new Out();
+        u8[..>] body = [];
+        Templates.compile(src, sy, sc, ev, chk, body);
+        if (sy.problems.len > 0) {
+            report(sy.problems, sy.messages, templatePath, src, errors);
+            return #status.INVALID out;
+        }
+        u8[.32] h = hash.sha2_256(body);
+        out.append(base64.encode(h[0:12]));
+        out.append(body);
+        return out;
+    }
+
+    // A config into its compiled data (CONFIG.md §7.4), header included, against a compiled
+    // template: its assignments evaluated, merged and checked, and the settings it doesn't
+    // give taking the template's defaults. INVALID, with every error appended to errors in
+    // the compiler's style; a file that can't be read fails with its status.
+    public static void compile(string configPath, string compiledTemplate, u8[..>]& data, u8[..>]& errors) {
+        u8[..>] src = [];
+        u8 rd = @File.readAll(configPath, src);
+        if (rd != 0) {
+            errors.append("${configPath}: ${status.message(rd)}\n");
+            return #rd;
+        }
+        if (compiledTemplate.len < 16) {
+            errors.append("the compiled template is too short to be one\n");
+            return #status.INVALID;
+        }
+        string body = compiledTemplate[16:compiledTemplate.len];
+        u8[.32] h = hash.sha2_256(body);
+        u8[.] want = base64.encode(h[0:12]);
+        if (want != compiledTemplate[0:16]) {
+            errors.append("the compiled template is damaged: its first 16 characters aren't the hash of the rest\n");
+            return #status.INVALID;
+        }
+        Schema sc = new Schema();
+        u8 st = @sc.load(body);
+        if (st != 0) {
+            errors.append("the compiled template is malformed\n");
+            return #status.INVALID;
+        }
+        Syntax sy = new Syntax();
+        sy.parse(src);
+        Ev ev = new Ev();
+        ev.vnodes +> new VNode("", 0, 0);
+        if (sy.problems.len == 0) {
+            i64 c = sy.nodes[0].first;
+            while (c >= 0) {
+                ANode a = sy.nodes[c];
+                if (a.kind == AK.ASSIGN) {
+                    ev.assign(sy, sc, 0, 0, false, c);
+                } else if (a.kind != AK.TEMPLATE) {
+                    sy.problemAt(a.line, a.column, "a config only assigns: settings are declared in the template");
+                }
+                c = a.next;
+            }
+        }
+        if (sy.problems.len > 0) {
+            report(sy.problems, sy.messages, configPath, src, errors);
+            return #status.INVALID;
+        }
+        i64 root = ev.serialize(0);
+        Out o = new Out();
+        o.data.append("ZCD");
+        o.data +> 1;
+        o.data.append(h[0:12]);
+        Encoder.object(sc, 0, new Value(ev.vals, root), -1, o);
+        o.bw.finish(o.data);
+        if (o.problems.len > 0) {
+            report(o.problems, o.messages, configPath, src, errors);
+            return #status.INVALID;
+        }
+        data.append(o.data);
+    }
+
+    // Problems in the compiler's style: `game.zc:7:35: error: ...`, then the line and a caret
+    // under the place; `game.zc: error: ...` for one with no place.
+    static void report(Problem[:] problems, string messages, string path, string src, u8[..>]& out) {
+        for (Problem p : problems) {
+            string m = messages[p.start:p.end];
+            if (p.line == 0) {
+                out.append("${path}: error: ${m}\n");
+                continue;
+            }
+            out.append("${path}:${p.line}:${p.column}: error: ${m}\n");
+            u32 n = 1;
+            for (string l : src.lines()) {
+                if (n == p.line) {
+                    out.append("    ${l}\n    ");
+                    for (u32 i = 1; i < p.column; i++) {
+                        out +> ' ';
+                    }
+                    out.append("^\n");
+                    break;
+                }
+                n++;
+            }
+        }
+    }
+
     // Compiled data into a tree, through the compiled template the program holds (CONFIG.md
     // §7.2, §7.4). OUT_OF_DATE for data compiled for another template, or by another
     // version of the format; INVALID for a malformed template or malformed data. Either way
@@ -79,8 +194,8 @@ public class config {
         o.data.append(h[0:12]);
         Encoder.object(sc, 0, v, -1, o);
         o.bw.finish(o.data);
-        if (o.errors.len > 0) {
-            errors.append(o.errors);
+        if (o.problems.len > 0) {
+            o.report(errors);
             return #status.INVALID;
         }
         data.append(o.data);

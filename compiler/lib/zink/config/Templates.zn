@@ -1,0 +1,914 @@
+package zink.config;
+
+import zink.data.*;
+
+// Where the compiled template's writer is: whether an item waits for its terminator, and how
+// many levels to go up before the next item (CONFIG.md §7.3).
+class Writer {
+    bool pending;
+    i64 ups;
+}
+
+// A template into its compiled template (CONFIG.md §4, §7.3). Its declarations become a
+// Schema, its assignments set defaults on it, its values are evaluated and checked against
+// their types by the encoder's own checks, and the Schema is written out, with objects that
+// share their first fields written as a group.
+class Templates {
+    static void compile(string src, Syntax& sy, Schema& sc, Ev& ev, Out& chk, u8[..>]& out) {
+        sy.parse(src);
+        if (sy.problems.len > 0) {
+            return;
+        }
+        sc.nodes +> new SNode(SKind.OBJECT, 'o', "");
+        ev.template = true;
+        // Each step reports every problem it finds, and the next runs only if there were none,
+        // since it builds on what the step before made.
+        enums(sy, sc, ev, chk);
+        ev.stack +> 0;
+        declare(sy, sc, ev, chk, 0, 0, 1);
+        if (sy.problems.len == 0) {
+            assignments(sy, sc, ev, chk, 0, 0, 1);
+        }
+        ev.stack.clear();
+        if (sy.problems.len > 0) {
+            return;
+        }
+        // Every value, evaluated and checked, and written as the compiled template writes it.
+        for (i64 i = 0; i < sc.nodes.len; i++) {
+            SNode n = sc.nodes[i];
+            if (n.kind != SKind.SETTING || n.expr < 0) {
+                continue;
+            }
+            i64 v = ev.valueOf(sy, sc, i);
+            if (v < 0) {
+                continue;
+            }
+            Value val = new Value(ev.vals, v);
+            i64 mark = chk.field(n.name);
+            Encoder.fromValue(sc, i, n.dims, val, chk);
+            chk.pop(mark);
+            if (drain(sy, chk)) {
+                continue;
+            }
+            i64 at = sc.text.len;
+            format(sc, i, n.dims, val, sc.text);
+            sc.nodes[i].hasValue = true;
+            sc.nodes[i].value = sc.text[at:sc.text.len];
+        }
+        // A `.*` of values writes its default entries as "key"=value pairs.
+        for (i64 i = 0; i < sc.nodes.len; i++) {
+            SNode n = sc.nodes[i];
+            if (n.kind != SKind.SETTING || !n.entries || n.first < 0) {
+                continue;
+            }
+            i64 at = sc.text.len;
+            i64 c = n.first;
+            while (c >= 0) {
+                if (c != n.first) {
+                    sc.text +> ',';
+                }
+                sc.text.append(sc.nodes[c].name);
+                sc.text +> '=';
+                sc.text.append(sc.nodes[c].value);
+                c = sc.nodes[c].next;
+            }
+            sc.nodes[i].hasValue = true;
+            sc.nodes[i].value = sc.text[at:sc.text.len];
+        }
+        if (sy.problems.len > 0) {
+            return;
+        }
+        write(sc, out);
+    }
+
+    // The encoder's problems, moved to the template's; whether there were any.
+    static bool drain(Syntax& sy, Out& chk) {
+        bool any = chk.problems.len > 0;
+        for (Problem p : chk.problems) {
+            sy.problemAt(p.line, p.column, chk.messages[p.start:p.end]);
+        }
+        chk.problems.clear();
+        chk.messages.clear();
+        return any;
+    }
+
+    // The type a name gives: its letter, and for an enum its number; 0 if it names none.
+    static (u8, i64) typeOf(Schema& sc, string name) {
+        if (name == "i8") { return ('b', -1); }
+        if (name == "u8") { return ('B', -1); }
+        if (name == "i16") { return ('s', -1); }
+        if (name == "u16") { return ('S', -1); }
+        if (name == "i32") { return ('i', -1); }
+        if (name == "u32") { return ('I', -1); }
+        if (name == "i64") { return ('l', -1); }
+        if (name == "u64") { return ('L', -1); }
+        if (name == "i128") { return ('x', -1); }
+        if (name == "u128") { return ('X', -1); }
+        if (name == "f32") { return ('f', -1); }
+        if (name == "f64") { return ('d', -1); }
+        if (name == "bool") { return ('z', -1); }
+        if (name == "string") { return ('t', -1); }
+        for (i64 i = 0; i < sc.enums.len; i++) {
+            if (sc.enums[i].name == name) {
+                return ('e', i);
+            }
+        }
+        return (0, -1);
+    }
+
+    // The enums, first, so that any declaration can use one (CONFIG.md §4.9).
+    static void enums(Syntax& sy, Schema& sc, Ev& ev, Out& chk) {
+        i64 c = sy.nodes[0].first;
+        while (c >= 0) {
+            ANode a = sy.nodes[c];
+            if (a.kind == AK.ENUM_DECL) {
+                enumDecl(sy, sc, ev, chk, c);
+            }
+            c = a.next;
+        }
+    }
+
+    static void enumDecl(Syntax& sy, Schema& sc, Ev& ev, Out& chk, i64 n) {
+        ANode a = sy.nodes[n];
+        ANode ty = sy.nodes[a.first];
+        (u8 letter, i64 _) = typeOf(sc, ty.text);
+        if (letter == 0 || letter == 'z' || letter == 'e') {
+            sy.problemAt(ty.line, ty.column, "an enum's values are numbers or strings, and `${ty.text}` isn't a number type or `string`");
+            return;
+        }
+        (u8 dup, i64 dupId) = typeOf(sc, a.text);
+        if (dup != 0) {
+            sy.problemAt(a.line, a.column, "`${a.text}` already names a type");
+            return;
+        }
+        i64 start = sc.enumValues.len;
+        i64 c = ty.next;
+        while (c >= 0) {
+            i64 v = ev.eval(sy, sc, c, -1);
+            ANode vn = sy.nodes[c];
+            c = vn.next;
+            if (v < 0) {
+                continue;
+            }
+            Node x = ev.vals[v];
+            i64 at = sc.text.len;
+            if (letter == 't') {
+                if (x.kind != Kind.STRING) {
+                    sy.problemAt(vn.line, vn.column, "`${a.text}`'s values are strings");
+                    continue;
+                }
+                Text.quote(x.text, sc.text);
+            } else {
+                if (x.kind != Kind.INT && x.kind != Kind.FLOAT) {
+                    sy.problemAt(vn.line, vn.column, "`${a.text}`'s values are numbers");
+                    continue;
+                }
+                chk.line = vn.line;
+                chk.column = vn.column;
+                i64 mark = chk.field(a.text);
+                Encoder.writeNumber(letter, x.text, chk);
+                chk.pop(mark);
+                chk.line = 0;
+                chk.column = 0;
+                if (drain(sy, chk)) {
+                    continue;
+                }
+                number(letter, x.text, sc.text);
+            }
+            string written = sc.text[at:sc.text.len];
+            for (i64 k = start; k < sc.enumValues.len; k++) {
+                bool same = letter == 't' ? sc.enumValues[k] == written : Encoder.sameNumber(letter, sc.enumValues[k], written);
+                if (same) {
+                    sy.problemAt(vn.line, vn.column, "`${a.text}` has this value twice");
+                }
+            }
+            sc.enumValues +> written;
+        }
+        if (sc.enumValues.len == start) {
+            sy.problemAt(a.line, a.column, "`${a.text}` needs at least one value");
+            return;
+        }
+        sc.enums +> new EnumDef(a.text, letter, start, sc.enumValues.len - start);
+    }
+
+    // A number in its canonical decimal form: no leading zeros, a float's shortest digits.
+    static void number(u8 letter, string text, u8[..>]& out) {
+        if (letter == 'f' || letter == 'd') {
+            f64 x @_ = f64.parse(text);
+            out.append("${x}");
+        } else if (letter == 'X' || letter == 'L' || letter == 'I' || letter == 'S' || letter == 'B') {
+            u128 x @_ = u128.parse(text);
+            out.append("${x}");
+        } else {
+            i128 x @_ = i128.parse(text);
+            out.append("${x}");
+        }
+    }
+
+    // ---------------------------------------------------------------- declarations
+
+    // The statements of a block, declaring into each object in ev.stack[from:to].
+    static void declare(Syntax& sy, Schema& sc, Ev& ev, Out& chk, i64 block, i64 from, i64 to) {
+        i64 c = sy.nodes[block].first;
+        while (c >= 0) {
+            ANode a = sy.nodes[c];
+            if (a.kind == AK.SETTING_DECL) {
+                setting(sy, sc, ev, c, from, to);
+            } else if (a.kind == AK.OBJ_DECL) {
+                object(sy, sc, ev, chk, c, from, to, true);
+            } else if (a.kind == AK.ENUM_DECL && block != 0) {
+                sy.problemAt(a.line, a.column, "enums are declared at the top of a template, not in an object");
+            } else if (a.kind == AK.TEMPLATE) {
+                sy.problemAt(a.line, a.column, "a template doesn't name a template; a config does");
+            }
+            c = a.next;
+        }
+    }
+
+    // The objects a path's segments before `stop` lead to from each of ev.stack[from:to],
+    // appended to ev.stack; made as plain objects when `create` and they aren't there.
+    static (i64, i64) navigate(Syntax& sy, Schema& sc, Ev& ev, i64 path, i64 stop, i64 from, i64 to, bool create) {
+        i64 f = from;
+        i64 t = to;
+        i64 seg = sy.nodes[path].first;
+        while (seg != stop && seg >= 0) {
+            ANode g = sy.nodes[seg];
+            i64 nf = ev.stack.len;
+            if (g.kind == AK.SEG_NAME) {
+                for (i64 k = f; k < t; k++) {
+                    i64 o = objectNamed(sy, sc, ev.stack[k], g.text, g, create);
+                    if (o < 0) {
+                        return (nf, nf);
+                    }
+                    ev.stack +> o;
+                }
+            } else if (g.kind == AK.SEG_GROUP) {
+                i64 m = g.first;
+                while (m >= 0) {
+                    for (i64 k = f; k < t; k++) {
+                        i64 o = objectNamed(sy, sc, ev.stack[k], sy.nodes[m].text, sy.nodes[m], create);
+                        if (o < 0) {
+                            return (nf, nf);
+                        }
+                        ev.stack +> o;
+                    }
+                    m = sy.nodes[m].next;
+                }
+            } else {
+                sy.problemAt(g.line, g.column, "a key or `.*` can't be part of the way to a declaration");
+                return (nf, nf);
+            }
+            f = nf;
+            t = ev.stack.len;
+            seg = g.next;
+        }
+        return (f, t);
+    }
+
+    // parent's plain object called name, made if `create` and it isn't there; -1, with a
+    // problem, if it can't be.
+    static i64 objectNamed(Syntax& sy, Schema& sc, i64 parent, string name, ANode at, bool create) {
+        i64 c = sc.child(parent, name);
+        if (c >= 0) {
+            SNode n = sc.nodes[c];
+            if (n.entries) {
+                sy.problemAt(at.line, at.column, "`${name}` holds entries, named with quoted keys: `${name}.\"key\"` (CONFIG.md §4.8)");
+                return -1;
+            }
+            if (n.kind != SKind.OBJECT) {
+                sy.problemAt(at.line, at.column, "`${name}` is a value, so it has no fields");
+                return -1;
+            }
+            if (n.dims > 0) {
+                sy.problemAt(at.line, at.column, "`${name}` is an array of objects: its default elements are given as `${name} = [{ ... }];`");
+                return -1;
+            }
+            return c;
+        }
+        if (!create) {
+            sy.problemAt(at.line, at.column, "`${name}` isn't declared");
+            return -1;
+        }
+        SNode o = new SNode(SKind.OBJECT, 'o', name);
+        o.line = at.line;
+        o.column = at.column;
+        return sc.add(parent, o);
+    }
+
+    // `T a.b.c = value;`, or `T a.b.*;`, in each target.
+    static void setting(Syntax& sy, Schema& sc, Ev& ev, i64 n, i64 from, i64 to) {
+        ANode a = sy.nodes[n];
+        ANode ty = sy.nodes[a.first];
+        i64 path = ty.next;
+        i64 value = sy.nodes[path].next;
+        (u8 letter, i64 enumId) = typeOf(sc, ty.text);
+        if (letter == 0) {
+            sy.problemAt(ty.line, ty.column, "`${ty.text}` isn't a type: the types are Zinkite's number types, `bool`, `string` and the template's enums");
+            return;
+        }
+        // The field is the last name, or the one before `.*`.
+        i64 field = sy.nodes[path].first;
+        i64 prev = -1;
+        while (sy.nodes[field].next >= 0) {
+            prev = field;
+            field = sy.nodes[field].next;
+        }
+        bool entries = false;
+        if (sy.nodes[field].kind == AK.SEG_STAR) {
+            if (prev < 0) {
+                sy.problemAt(a.line, a.column, "`.*` comes after a name");
+                return;
+            }
+            entries = true;
+            field = prev;
+        }
+        ANode fa = sy.nodes[field];
+        if (fa.kind != AK.SEG_NAME) {
+            sy.problemAt(fa.line, fa.column, "a setting is declared by its name");
+            return;
+        }
+        if ((a.pub || a.local) && value < 0) {
+            sy.problemAt(a.line, a.column, "a public or local value is given its value where it's declared (CONFIG.md §4.3)");
+            return;
+        }
+        if (entries && value >= 0) {
+            sy.problemAt(a.line, a.column, "a `.*` setting's entries are given one by one: `${fa.text}.\"key\" = value;`");
+            return;
+        }
+        (i64 f, i64 t) = navigate(sy, sc, ev, path, field, from, to, true);
+        for (i64 k = f; k < t; k++) {
+            if (sc.child(ev.stack[k], fa.text) >= 0) {
+                sy.problemAt(fa.line, fa.column, "`${fa.text}` is declared twice");
+                continue;
+            }
+            SNode s = new SNode(SKind.SETTING, letter, fa.text);
+            s.enumId = enumId;
+            s.dims = ty.dims;
+            s.entries = entries;
+            s.pub = a.pub;
+            s.local = a.local;
+            s.expr = value;
+            s.line = fa.line;
+            s.column = fa.column;
+            sc.add(ev.stack[k], s);
+        }
+        ev.stack.truncate(to);
+    }
+
+    // `obj a.b = { ... }`, `obj a.[x, y] = { ... }`, `obj[] a = { ... }`, `obj a.* = { ... }`:
+    // when declaring, the objects, then the block's declarations in them; otherwise the
+    // block's assignments.
+    static void object(Syntax& sy, Schema& sc, Ev& ev, Out& chk, i64 n, i64 from, i64 to, bool declaring) {
+        ANode a = sy.nodes[n];
+        i64 path = a.first;
+        i64 block = sy.nodes[path].next;
+        i64 last = sy.nodes[path].first;
+        i64 prev = -1;
+        while (sy.nodes[last].next >= 0) {
+            prev = last;
+            last = sy.nodes[last].next;
+        }
+        bool entries = sy.nodes[last].kind == AK.SEG_STAR;
+        i64 named = entries ? prev : last;
+        if (named < 0) {
+            sy.problemAt(a.line, a.column, "`.*` comes after a name");
+            return;
+        }
+        (i64 f, i64 t) = navigate(sy, sc, ev, path, named, from, to, declaring);
+        i64 nf = ev.stack.len;
+        ANode na = sy.nodes[named];
+        i64 m = na.kind == AK.SEG_GROUP ? na.first : named;
+        while (m >= 0) {
+            ANode ma = sy.nodes[m];
+            if (ma.kind != AK.SEG_NAME) {
+                sy.problemAt(ma.line, ma.column, "an object is declared by its name, or names in `.[...]`");
+                return;
+            }
+            for (i64 k = f; k < t; k++) {
+                i64 c = sc.child(ev.stack[k], ma.text);
+                if (!declaring) {
+                    ev.stack +> c;
+                    continue;
+                }
+                if (c >= 0) {
+                    SNode o = sc.nodes[c];
+                    if (o.kind != SKind.OBJECT || o.dims > 0 || o.entries || a.dims > 0 || entries) {
+                        sy.problemAt(ma.line, ma.column, "`${ma.text}` is declared twice");
+                        return;
+                    }
+                    ev.stack +> c;
+                    continue;
+                }
+                SNode o = new SNode(SKind.OBJECT, 'o', ma.text);
+                o.dims = a.dims;
+                o.entries = entries;
+                o.pub = a.pub;
+                o.local = a.local;
+                o.line = ma.line;
+                o.column = ma.column;
+                ev.stack +> sc.add(ev.stack[k], o);
+            }
+            m = na.kind == AK.SEG_GROUP ? ma.next : -1;
+        }
+        if (declaring) {
+            declare(sy, sc, ev, chk, block, nf, ev.stack.len);
+        } else {
+            assignments(sy, sc, ev, chk, block, nf, ev.stack.len);
+        }
+        ev.stack.truncate(to);
+    }
+
+    // ---------------------------------------------------------------- assignments
+
+    // The assignments of a block, into each object in ev.stack[from:to]: defaults, default
+    // entries and default elements (CONFIG.md §4.2, §4.7, §4.8).
+    static void assignments(Syntax& sy, Schema& sc, Ev& ev, Out& chk, i64 block, i64 from, i64 to) {
+        i64 c = sy.nodes[block].first;
+        while (c >= 0) {
+            ANode a = sy.nodes[c];
+            if (a.kind == AK.ASSIGN) {
+                assign(sy, sc, ev, chk, c, from, to);
+            } else if (a.kind == AK.OBJ_DECL) {
+                object(sy, sc, ev, chk, c, from, to, false);
+            }
+            c = a.next;
+        }
+    }
+
+    static void assign(Syntax& sy, Schema& sc, Ev& ev, Out& chk, i64 n, i64 from, i64 to) {
+        ANode a = sy.nodes[n];
+        i64 path = a.first;
+        i64 value = sy.nodes[path].next;
+        ANode va = sy.nodes[value];
+        // The last name, or the key and the name before it.
+        i64 last = sy.nodes[path].first;
+        i64 prev = -1;
+        while (sy.nodes[last].next >= 0) {
+            prev = last;
+            last = sy.nodes[last].next;
+        }
+        ANode la = sy.nodes[last];
+        bool keyed = la.kind == AK.SEG_KEY;
+        i64 named = keyed ? prev : last;
+        ANode na = sy.nodes[named];
+        if (keyed && sy.nodes[named].kind != AK.SEG_NAME) {
+            sy.problemAt(la.line, la.column, "a default entry is set by one assignment: `profiles.\"name\" = { ... }`");
+            return;
+        }
+        (i64 f, i64 t) = navigate(sy, sc, ev, path, named, from, to, false);
+        for (i64 k = f; k < t; k++) {
+            i64 s = sc.child(ev.stack[k], na.text);
+            if (s < 0) {
+                sy.problemAt(na.line, na.column, "`${na.text}` isn't declared");
+                break;
+            }
+            SNode sn = sc.nodes[s];
+            if (sn.pub || sn.local) {
+                sy.problemAt(na.line, na.column, "`${na.text}` is given its value where it's declared");
+                break;
+            }
+            if (keyed) {
+                defaultEntry(sy, sc, ev, chk, s, la, value);
+            } else if (sn.entries) {
+                sy.problemAt(na.line, na.column, "`${na.text}`'s default entries are given one by one: `${na.text}.\"key\" = ...;`");
+                break;
+            } else if (sn.kind == SKind.SETTING) {
+                if (va.kind == AK.BLOCK) {
+                    sy.problemAt(va.line, va.column, "`${na.text}` is a value, not an object");
+                    break;
+                }
+                if (sn.assigned) {
+                    sy.problemAt(na.line, na.column, "`${na.text}` is set twice");
+                    break;
+                }
+                sc.nodes[s].expr = value;
+                sc.nodes[s].assigned = true;
+            } else if (sn.dims > 0) {
+                defaultElements(sy, sc, ev, chk, s, na, value);
+            } else if (va.kind == AK.BLOCK) {
+                i64 mark = ev.stack.len;
+                ev.stack +> s;
+                assignments(sy, sc, ev, chk, value, mark, mark + 1);
+                ev.stack.truncate(mark);
+            } else {
+                sy.problemAt(va.line, va.column, "`${na.text}` is an object: its fields are set in a block, `${na.text} = { ... }`");
+                break;
+            }
+        }
+        ev.stack.truncate(to);
+    }
+
+    // `profiles."name" = { ... }` or `env."KEY" = value;`: a default entry of the `.*` s.
+    static void defaultEntry(Syntax& sy, Schema& sc, Ev& ev, Out& chk, i64 s, ANode key, i64 value) {
+        SNode sn = sc.nodes[s];
+        if (!sn.entries) {
+            sy.problemAt(key.line, key.column, "a quoted key names an entry, and `${sn.name}` has fields, written without quotes (CONFIG.md §4.8)");
+            return;
+        }
+        i64 at = ev.vstrings.len;
+        u8 bad = @Text.unquote(key.text, ev.vstrings);
+        if (bad != 0) {
+            sy.problemAt(key.line, key.column, "this key has an escape Zinkite doesn't");
+            return;
+        }
+        string decoded = ev.vstrings[at:ev.vstrings.len];
+        i64 c = sn.first;
+        while (c >= 0) {
+            if (sc.nodes[c].kind == SKind.ENTRY_DEFAULT) {
+                i64 m = ev.vstrings.len;
+                @_ = Text.unquote(sc.nodes[c].name, ev.vstrings);
+                if (ev.vstrings[m:ev.vstrings.len] == decoded) {
+                    sy.problemAt(key.line, key.column, "this default entry is given twice");
+                    return;
+                }
+            }
+            c = sc.nodes[c].next;
+        }
+        i64 q = sc.text.len;
+        Text.quote(decoded, sc.text);
+        SNode e = new SNode(SKind.ENTRY_DEFAULT, 0, sc.text[q:sc.text.len]);
+        ANode va = sy.nodes[value];
+        if (sn.letter == 'o' && sn.dims == 0) {
+            if (va.kind != AK.BLOCK) {
+                sy.problemAt(va.line, va.column, "an entry of `${sn.name}` is an object: `{ ... }`");
+                return;
+            }
+            i64 v = ev.block(sy, sc, value, s, false);
+            if (v < 0) {
+                return;
+            }
+            i64 en = sc.add(s, e);
+            fields(sy, sc, ev, chk, en, s, new Value(ev.vals, v));
+            return;
+        }
+        i64 v = ev.eval(sy, sc, value, s);
+        if (v < 0) {
+            return;
+        }
+        Value val = new Value(ev.vals, v);
+        i64 mark = chk.entry(decoded);
+        Encoder.fromValue(sc, s, sn.dims, val, chk);
+        chk.pop(mark);
+        if (drain(sy, chk)) {
+            return;
+        }
+        i64 vt = sc.text.len;
+        format(sc, s, sn.dims, val, sc.text);
+        e.hasValue = true;
+        e.value = sc.text[vt:sc.text.len];
+        sc.add(s, e);
+    }
+
+    // `servers = [{ ... }, { ... }];`: the default elements of the array of objects s.
+    static void defaultElements(Syntax& sy, Schema& sc, Ev& ev, Out& chk, i64 s, ANode name, i64 value) {
+        SNode sn = sc.nodes[s];
+        if (sn.assigned) {
+            sy.problemAt(name.line, name.column, "`${sn.name}` is set twice");
+            return;
+        }
+        if (sn.dims != 1) {
+            sy.problemAt(name.line, name.column, "an array of arrays of objects has no default yet");
+            return;
+        }
+        i64 v = ev.eval(sy, sc, value, s);
+        if (v < 0) {
+            return;
+        }
+        Value arr = new Value(ev.vals, v);
+        if (arr.kind() != Kind.ARRAY) {
+            sy.problemAt(name.line, name.column, "`${sn.name}` is an array of objects: `[{ ... }, { ... }]`");
+            return;
+        }
+        sc.nodes[s].assigned = true;
+        for (Value e : arr.items()) {
+            if (e.kind() != Kind.OBJECT) {
+                sy.problemAt(e.tree[e.index].line, (u32) e.tree[e.index].column, "an element of `${sn.name}` is an object: `{ ... }`");
+                return;
+            }
+            i64 en = sc.add(s, new SNode(SKind.ELEMENT_DEFAULT, 0, ""));
+            fields(sy, sc, ev, chk, en, s, e);
+        }
+    }
+
+    // A default entry's or element's fields, from the object obj, under the default d of the
+    // object schema: each a `name=value`, or `name>` and fields for an object field.
+    static void fields(Syntax& sy, Schema& sc, Ev& ev, Out& chk, i64 d, i64 schema, Value obj) {
+        for (Entry e : obj.entries()) {
+            i64 ch = sc.child(schema, e.key);
+            u32 line = e.value.tree[e.value.index].line;
+            u32 column = (u32) e.value.tree[e.value.index].column;
+            if (ch < 0 || sc.nodes[ch].pub || sc.nodes[ch].local) {
+                sy.problemAt(line, column, "`${e.key}` isn't a setting of `${sc.nodes[schema].name}`");
+                continue;
+            }
+            SNode cn = sc.nodes[ch];
+            SNode f = new SNode(SKind.FIELD_DEFAULT, 0, cn.name);
+            if (cn.kind == SKind.OBJECT && cn.dims == 0 && !cn.entries) {
+                if (e.value.kind() != Kind.OBJECT) {
+                    sy.problemAt(line, column, "`${e.key}` is an object: `{ ... }`");
+                    continue;
+                }
+                i64 fn = sc.add(d, f);
+                fields(sy, sc, ev, chk, fn, ch, e.value);
+                continue;
+            }
+            if (cn.kind != SKind.SETTING || cn.entries) {
+                sy.problemAt(line, column, "`${e.key}` can't be given in a default entry or element yet");
+                continue;
+            }
+            i64 mark = chk.field(e.key);
+            Encoder.fromValue(sc, ch, cn.dims, e.value, chk);
+            chk.pop(mark);
+            if (drain(sy, chk)) {
+                continue;
+            }
+            i64 at = sc.text.len;
+            format(sc, ch, cn.dims, e.value, sc.text);
+            f.hasValue = true;
+            f.value = sc.text[at:sc.text.len];
+            sc.add(d, f);
+        }
+    }
+
+    // A value as the compiled template writes it (CONFIG.md §7.3): numbers in decimal, a
+    // bool as 1 or 0, strings quoted, an array's values with commas, inner arrays bracketed.
+    static void format(Schema& sc, i64 s, i64 dims, Value v, u8[..>]& out) {
+        if (dims > 0) {
+            bool first = true;
+            for (Value e : v.items()) {
+                if (!first) {
+                    out +> ',';
+                }
+                first = false;
+                if (dims > 1) {
+                    out +> '[';
+                    format(sc, s, dims - 1, e, out);
+                    out +> ']';
+                } else {
+                    format(sc, s, 0, e, out);
+                }
+            }
+            return;
+        }
+        SNode n = sc.nodes[s];
+        u8 letter = n.letter == 'e' ? sc.enums[n.enumId].letter : n.letter;
+        if (letter == 'z') {
+            bool b @_ = v.asBool();
+            out.append(b ? "1" : "0");
+        } else if (letter == 't') {
+            string t @_ = v.asString();
+            Text.quote(t, out);
+        } else {
+            string t @_ = v.text();
+            number(letter, t, out);
+        }
+    }
+
+    // ---------------------------------------------------------------- the compiled template
+
+    static void write(Schema& sc, u8[..>]& out) {
+        Writer w = new Writer(false, 0);
+        for (EnumDef d : sc.enums) {
+            begin(w, out);
+            out +> d.letter;
+            out +> '|';
+            out.append(d.name);
+            out +> '=';
+            for (i64 k = 0; k < d.count; k++) {
+                if (k > 0) {
+                    out +> ',';
+                }
+                out.append(sc.enumValues[d.start + k]);
+            }
+        }
+        children(sc, 0, w, out);
+    }
+
+    // Before an item: the terminator of the one before it, `;`, or `<` for each level up.
+    static void begin(Writer& w, u8[..>]& out) {
+        if (w.pending && w.ups == 0) {
+            out +> ';';
+        }
+        for (i64 i = 0; i < w.ups; i++) {
+            out +> '<';
+        }
+        w.ups = 0;
+        w.pending = true;
+    }
+
+    static void down(Writer& w, u8[..>]& out) {
+        out +> '>';
+        w.pending = false;
+    }
+
+    static bool exported(SNode n) {
+        return !n.local && (n.kind == SKind.SETTING || n.kind == SKind.OBJECT);
+    }
+
+    static bool plainObject(SNode n) {
+        return n.kind == SKind.OBJECT && n.dims == 0 && !n.entries && !n.local;
+    }
+
+    // p's exported children, objects grouped where they share their first fields, then its
+    // default entries or elements.
+    static void children(Schema& sc, i64 p, Writer& w, u8[..>]& out) {
+        i64 c = sc.nodes[p].first;
+        while (c >= 0) {
+            SNode n = sc.nodes[c];
+            if (!exported(n)) {
+                c = n.next;
+                continue;
+            }
+            if (!plainObject(n)) {
+                item(sc, c, w, out);
+                c = n.next;
+                continue;
+            }
+            // The run of objects after c whose first fields are c's.
+            i64 runEnd = nextExported(sc, c);
+            i64 count = 1;
+            i64 f0 = firstExported(sc, c);
+            while (runEnd >= 0 && f0 >= 0 && plainObject(sc.nodes[runEnd]) && sc.nodes[runEnd].pub == n.pub) {
+                i64 f1 = firstExported(sc, runEnd);
+                if (f1 < 0 || !same(sc, f0, f1)) {
+                    break;
+                }
+                count++;
+                runEnd = nextExported(sc, runEnd);
+            }
+            if (count == 1) {
+                item(sc, c, w, out);
+                c = n.next;
+                continue;
+            }
+            // How many first fields all of them share.
+            i64 shared = 1;
+            while (true) {
+                i64 a = nthExported(sc, c, shared);
+                if (a < 0) {
+                    break;
+                }
+                bool all = true;
+                i64 o = nextExported(sc, c);
+                for (i64 k = 1; k < count; k++) {
+                    i64 b = nthExported(sc, o, shared);
+                    if (b < 0 || !same(sc, a, b)) {
+                        all = false;
+                    }
+                    o = nextExported(sc, o);
+                }
+                if (!all) {
+                    break;
+                }
+                shared++;
+            }
+            begin(w, out);
+            out +> 'o';
+            if (n.pub) {
+                out +> '$';
+            }
+            i64 o = c;
+            for (i64 k = 0; k < count; k++) {
+                if (k > 0) {
+                    out +> ',';
+                }
+                out.append(sc.nodes[o].name);
+                o = nextExported(sc, o);
+            }
+            down(w, out);
+            i64 f = firstExported(sc, c);
+            for (i64 k = 0; k < shared; k++) {
+                item(sc, f, w, out);
+                f = nextExported(sc, f);
+            }
+            w.ups++;
+            // Each object's own fields after the shared ones.
+            o = c;
+            for (i64 k = 0; k < count; k++) {
+                i64 rest = nthExported(sc, o, shared);
+                if (rest >= 0) {
+                    begin(w, out);
+                    out +> 'o';
+                    if (n.pub) {
+                        out +> '$';
+                    }
+                    out.append(sc.nodes[o].name);
+                    down(w, out);
+                    while (rest >= 0) {
+                        item(sc, rest, w, out);
+                        rest = nextExported(sc, rest);
+                    }
+                    w.ups++;
+                }
+                o = nextExported(sc, o);
+            }
+            c = runEnd < 0 ? -1 : runEnd;
+            if (runEnd >= 0) {
+                continue;
+            }
+            return;
+        }
+    }
+
+    // One exported setting or object, with what's inside it.
+    static void item(Schema& sc, i64 c, Writer& w, u8[..>]& out) {
+        SNode n = sc.nodes[c];
+        begin(w, out);
+        out +> n.letter;
+        if (n.letter == 'e') {
+            out.append("${n.enumId}");
+        }
+        if (n.pub) {
+            out +> '$';
+        }
+        if (n.entries) {
+            out +> '%';
+        }
+        for (i64 k = 0; k < n.dims; k++) {
+            out +> '#';
+        }
+        out.append(n.name);
+        if (n.kind == SKind.SETTING) {
+            if (n.hasValue) {
+                out +> '=';
+                out.append(n.value);
+            }
+            return;
+        }
+        down(w, out);
+        children(sc, c, w, out);
+        defaults(sc, c, w, out);
+        w.ups++;
+    }
+
+    // An object's default entries and elements, and a default's fields.
+    static void defaults(Schema& sc, i64 p, Writer& w, u8[..>]& out) {
+        i64 c = sc.nodes[p].first;
+        while (c >= 0) {
+            SNode n = sc.nodes[c];
+            if (n.kind == SKind.ENTRY_DEFAULT || n.kind == SKind.ELEMENT_DEFAULT) {
+                begin(w, out);
+                out.append(n.name);
+                down(w, out);
+                defaults(sc, c, w, out);
+                w.ups++;
+            } else if (n.kind == SKind.FIELD_DEFAULT) {
+                begin(w, out);
+                out.append(n.name);
+                if (n.hasValue) {
+                    out +> '=';
+                    out.append(n.value);
+                } else {
+                    down(w, out);
+                    defaults(sc, c, w, out);
+                    w.ups++;
+                }
+            }
+            c = n.next;
+        }
+    }
+
+    static i64 firstExported(Schema& sc, i64 p) {
+        i64 c = sc.nodes[p].first;
+        while (c >= 0 && !exported(sc.nodes[c])) {
+            c = sc.nodes[c].next;
+        }
+        return c;
+    }
+
+    static i64 nextExported(Schema& sc, i64 c) {
+        i64 n = sc.nodes[c].next;
+        while (n >= 0 && !exported(sc.nodes[n])) {
+            n = sc.nodes[n].next;
+        }
+        return n;
+    }
+
+    // p's exported child number k, from 0, or -1.
+    static i64 nthExported(Schema& sc, i64 p, i64 k) {
+        i64 c = firstExported(sc, p);
+        for (i64 i = 0; i < k && c >= 0; i++) {
+            c = nextExported(sc, c);
+        }
+        return c;
+    }
+
+    // Whether two nodes would be written alike, children and all.
+    static bool same(Schema& sc, i64 a, i64 b) {
+        SNode x = sc.nodes[a];
+        SNode y = sc.nodes[b];
+        if (x.kind != y.kind || x.letter != y.letter || x.enumId != y.enumId || x.dims != y.dims || x.pub != y.pub || x.entries != y.entries || x.hasValue != y.hasValue || x.name != y.name || x.value != y.value || x.local != y.local) {
+            return false;
+        }
+        i64 p = x.first;
+        i64 q = y.first;
+        while (p >= 0 && q >= 0) {
+            if (!same(sc, p, q)) {
+                return false;
+            }
+            p = sc.nodes[p].next;
+            q = sc.nodes[q].next;
+        }
+        return p < 0 && q < 0;
+    }
+}

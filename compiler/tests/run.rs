@@ -8559,15 +8559,15 @@ void main() {
          {\"profiles\":{\"default\":{\"render_distance\":8,\"graphics_level\":3},\"x\":{\"render_distance\":1,\"graphics_level\":0}},\"servers\":[{\"host\":\"c\",\"port\":80}],\"env\":{\"PATH\":\"/usr/bin\",\"HOME\":\"/root\"}}\n\
          types 5a4344010d4796bb4961e3707dd0219c80ff0080ffff00000080ffffffff0000000000000080ffffffffffffffff00000000000000000000000000000080ffffffffffffffffffffffffffffffff0000c03f9a9999999999b9bf71b4e15436b63710913811102e10125902f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0a20000000018127a003024f40048366e016048e801785a6202906cdc02a87e5603c090d003d8a24a04f0b4c40408c73e0520d9b80538eb320650fdac06680f27078021a10798331b08b0459508c8570f0900\n\
          {\"a\":-128,\"b\":255,\"c\":-32768,\"d\":65535,\"e\":-2147483648,\"f\":4294967295,\"g\":-9223372036854775808,\"h\":18446744073709551615,\"i\":-170141183460469231731687303715884105728,\"j\":340282366920938463463374607431768211455,\"k\":1.5,\"l\":-0.1,\"m\":true,\"n\":\"héllo \\\"q\\\" \\\\ $\",\"o\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"p\":[0,1000003,2000006,3000009,4000012,5000015,6000018,7000021,8000024,9000027,10000030,11000033,12000036,13000039,14000042,15000045,16000048,17000051,18000054,19000057]}\n\
-         `pub` can only be read, not set\n\
-         `extra` isn't a setting of the template\n\
-         `small` is a u8, and 300 doesn't fit in it\n\
-         `needed` isn't set\n\
-         `dist` is a renderDists, which is 1, 2, 4, 8, 12 or 16, and this is 10\n\
-         `q` is a quality, which is \"low\" or \"high\", and this is \"mid\"\n\
-         `servers[0].host` is a string, and this is an integer\n\
-         `servers[1].port` isn't a setting of the template\n\
-         `servers[1].host` isn't set\n\
+         1:86: `pub` can only be read, not set\n\
+         1:100: `extra` isn't a setting of the template\n\
+         1:11: `small` is a u8, and 300 doesn't fit in it\n\
+         1:1: `needed` isn't set\n\
+         1:24: `dist` is a renderDists, which is 1, 2, 4, 8, 12 or 16, and this is 10\n\
+         1:33: `q` is a quality, which is \"low\" or \"high\", and this is \"mid\"\n\
+         1:61: `servers[0].host` is a string, and this is an integer\n\
+         1:74: `servers[1].port` isn't a setting of the template\n\
+         1:65: `servers[1].host` isn't set\n\
          errors: encode INVALID\n"
     );
 }
@@ -8654,5 +8654,203 @@ void main() {
         "OUT_OF_DATE OUT_OF_DATE INVALID INVALID INVALID OUT_OF_DATE\n\
          the compiled template is damaged: its first 16 characters aren't the hash of the rest\n\
          44 bytes; corrupted reads: 8488 gave a value, 11512 failed\n"
+    );
+}
+
+/// zink.config, stage 2: templates and configs compiled from their source (CONFIG.md §3 to
+/// §6). Enums, public and local values in any order, names found in the object around
+/// them first, arithmetic, interpolation, arrays of arrays, default elements and entries,
+/// and objects grouped where they share their first fields in the compiled template.
+/// Errors are reported at their place, with the line and a caret, every one of a step's.
+#[test]
+fn config_templates_and_configs_compile_from_source() {
+    let r = run(
+        r##"import zink.config.*;
+import zink.data.*;
+import zink.io.*;
+import zink.json.*;
+
+// Writes a file into dir.
+void put(string dir, string name, string text) {
+    u8[..>] p = [];
+    p.append(dir);
+    p +> '/';
+    p.append(name);
+    @_ = File.writeAll(p, text);
+}
+
+// Compiles a template, and a config against it; prints the compiled template, the config
+// read back as JSON, or the errors, with dir taken out of their paths.
+void run(string dir, string template, string cfg) {
+    u8[..>] tp = [];
+    tp.append("${dir}/${template}");
+    u8[..>] cp = [];
+    cp.append("${dir}/${cfg}");
+    u8[..>] errors = [];
+    u8[.] tpl @bad = config.compileTemplate(tp, errors);
+    if (bad != 0) {
+        print(errors.replaceAll("${dir}/", ""));
+        return;
+    }
+    println(tpl[16:tpl.len]);
+    u8[..>] data = [];
+    u8 st = @config.compile(cp, tpl, data, errors);
+    if (st != 0) {
+        print(errors.replaceAll("${dir}/", ""));
+        return;
+    }
+    u8[..>] strings = [];
+    Node[..>] tree = [];
+    Value v @rb = config.read(tpl, data, tree, strings);
+    u8[..>] out = [];
+    @_ = json.write(out, v, 0);
+    println("${data.len} bytes: ${out}");
+}
+
+void main() {
+    u8[..>] dir = [];
+    fs.tempDir(dir);
+    put(dir, "full.zt", "// Every form a template has, without functions.\nenum u32 renderDists {1, 2, 4, 8, 12, 16}\nenum string quality {\"low\", \"medium\", \"high\"}\n\npublic string prefix = \"\${brand} \";\nlocal string brand = \"Quarry\";\npublic u32 base = 0x10 * 2;\nlocal bool wide = base > 16 && true;\n\nu32 max_mem_mb = base * 64;\nstring title = wide ? \"\${prefix}Wide\" : \"\${prefix}Narrow\";\nf64 ratio = 1.5 / 2;\nstring[] hosts = [\"alpha\", \"beta\"];\nu16[][] ranges = [[80, 90], [443]];\nquality textures = \"medium\";\n\nobj window = {\n    u32 width = 1280;\n    u32 height = width_default;\n    local u32 width_default = 720;\n}\n\nobj[] servers = {\n    string host;\n    u16 port = 80;\n}\nservers = [{ host = \"a.example\"; }, { host = \"b.example\"; port = 8443; }];\n\nobj profiles.* = {\n    renderDists render_distance = 8;\n    bool vsync = true;\n}\nprofiles.\"default\" = { render_distance = 4; };\n\nstring env.*;\nenv.\"PATH\" = \"/usr/bin\";\n");
+    put(dir, "full.zc", "template \"full.zt\";\n\nmax_mem_mb = base * 100 + 48;      // a public value, read\ntitle = \"\${prefix}custom\";\nhosts = [\"gamma\"];\ntextures = \"high\";\nwindow.height = 1080;\nservers = [{ host = \"c.example\"; port = 9000 - 1; }];\nprofiles.\"default\".vsync = false;\nprofiles.\"low-end\" = {\n    render_distance = 2;\n}\nenv.\"HOME\" = \"/root\";\n");
+    put(dir, "game.zt", "local string profile_prefix = \"Profile \";\n\nu32 max_mem_mb;\nobj profiles.[small, medium, max] = {\n    u8 render_distance;\n    u8 graphics_level = 0;\n}\nstring profiles.small.name = \"\${profile_prefix}Small\";\nstring profiles.medium.name = \"\${profile_prefix}Medium\";\nstring profiles.max.name = \"\${profile_prefix}Max\";\n");
+    put(dir, "err.zc", "template \"game.zt\";\n\nprofiles.small = {\n    render_distance = 16;\n}\nprofiles.medium.render_distance = 300;\nprofiles.max = {\n    render_distance = 64;\n    name = \"Largest Render Dist\";\n}\n");
+    put(dir, "bad.zt", "enum u8 e {1, 2, 2}\nu33 x;\nu8 y;\nu8 y;\nstring env.*;\nenv.PATH = \"x\";\n");
+    put(dir, "eval.zt", "u8 a = 1;\nu8 b = a + 1;\nlocal u8 c = d;\nlocal u8 d = c;\nu8 big = 200 + 100;\n");
+    put(dir, "bad.zc", "max_mem_mb = 1;\nlvl = 2;\nprofiles.max = { render_distance = 2; }\nprofiles.small.name = \"x\";\nprofiles.small.name = \"y\";\n");
+    run(dir, "full.zt", "full.zc");
+    run(dir, "game.zt", "err.zc");
+    run(dir, "bad.zt", "full.zc");
+    run(dir, "eval.zt", "full.zc");
+    run(dir, "game.zt", "bad.zc");
+    @_ = fs.removeAll(dir);
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "I|renderDists=1,2,4,8,12,16;t|quality=\"low\",\"medium\",\"high\";t$prefix=\"Quarry \";I$base=32;Imax_mem_mb=2048;ttitle=\"Quarry Wide\";dratio=0.75;t#hosts=\"alpha\",\"beta\";S##ranges=[80,90],[443];e1textures=\"medium\";owindow>Iwidth=1280;Iheight=720<o#servers>thost;Sport=80;>host=\"a.example\"<>host=\"b.example\";port=8443<<o%profiles>e0render_distance=8;zvsync=1;\"default\">render_distance=4<<t%env=\"PATH\"=\"/usr/bin\"\n\
+         120 bytes: {\"max_mem_mb\":3248,\"title\":\"Quarry custom\",\"ratio\":0.75,\"hosts\":[\"gamma\"],\"ranges\":[[80,90],[443]],\"textures\":\"high\",\"window\":{\"width\":1280,\"height\":1080},\"servers\":[{\"host\":\"c.example\",\"port\":8999}],\"profiles\":{\"default\":{\"render_distance\":4,\"vsync\":false},\"low-end\":{\"render_distance\":2,\"vsync\":true}},\"env\":{\"PATH\":\"/usr/bin\",\"HOME\":\"/root\"}}\n\
+         Imax_mem_mb;oprofiles>osmall,medium,max>Brender_distance;Bgraphics_level=0<osmall>tname=\"Profile Small\"<omedium>tname=\"Profile Medium\"<omax>tname=\"Profile Max\"\n\
+         err.zc: error: `max_mem_mb` isn't set\n\
+         err.zc:6:35: error: `profiles.medium.render_distance` is a u8, and 300 doesn't fit in it\n\
+         \x20   profiles.medium.render_distance = 300;\n\
+         \x20                                     ^\n\
+         bad.zt:1:18: error: `e` has this value twice\n\
+         \x20   enum u8 e {1, 2, 2}\n\
+         \x20                    ^\n\
+         bad.zt:2:1: error: `u33` isn't a type: the types are Zinkite's number types, `bool`, `string` and the template's enums\n\
+         \x20   u33 x;\n\
+         \x20   ^\n\
+         bad.zt:4:4: error: `y` is declared twice\n\
+         \x20   u8 y;\n\
+         \x20      ^\n\
+         eval.zt:2:8: error: a template reads only public and local values, and a config may change this setting (CONFIG.md §4.4)\n\
+         \x20   u8 b = a + 1;\n\
+         \x20          ^\n\
+         eval.zt:3:10: error: `c`'s value needs itself\n\
+         \x20   local u8 c = d;\n\
+         \x20            ^\n\
+         eval.zt:5:14: error: `big` is a u8, and 300 doesn't fit in it\n\
+         \x20   u8 big = 200 + 100;\n\
+         \x20                ^\n\
+         Imax_mem_mb;oprofiles>osmall,medium,max>Brender_distance;Bgraphics_level=0<osmall>tname=\"Profile Small\"<omedium>tname=\"Profile Medium\"<omax>tname=\"Profile Max\"\n\
+         bad.zc:2:1: error: `lvl` isn't a setting of the template\n\
+         \x20   lvl = 2;\n\
+         \x20   ^\n\
+         bad.zc:5:23: error: `name` is set twice\n\
+         \x20   profiles.small.name = \"y\";\n\
+         \x20                         ^\n"
+    );
+}
+
+/// Mutated templates and configs each compile or fail with errors; none crashes, and every
+/// template and config that compiles reads back.
+#[test]
+fn config_compiling_mutated_sources_never_crashes() {
+    let r = run(
+        r##"import zink.config.*;
+import zink.data.*;
+import zink.json.*;
+import zink.io.*;
+import zink.random.*;
+
+// Mutated templates and configs: each compiles or fails, and none crashes.
+void mutate(string src, Rng& r, u8[..>]& out) {
+    out.append(src);
+    i64 edits = r.range(1, 6);
+    string alphabet = "{}[]();,.=\"$*<>+-!?:0129abxyz_ \n\\";
+    for (i64 e = 0; e < edits; e++) {
+        if (out.len == 0) {
+            break;
+        }
+        i64 at = r.range(0, out.len);
+        out[at] = alphabet[r.range(0, alphabet.len)];
+    }
+}
+
+void main() {
+    u8[..>] dir = [];
+    fs.tempDir(dir);
+    u8[..>] tp = [];
+    tp.append("${dir}/fz.zt");
+    u8[..>] cp = [];
+    cp.append("${dir}/fz.zc");
+    string tsrc = "// Every form a template has, without functions.\nenum u32 renderDists {1, 2, 4, 8, 12, 16}\nenum string quality {\"low\", \"medium\", \"high\"}\n\npublic string prefix = \"\${brand} \";\nlocal string brand = \"Quarry\";\npublic u32 base = 0x10 * 2;\nlocal bool wide = base > 16 && true;\n\nu32 max_mem_mb = base * 64;\nstring title = wide ? \"\${prefix}Wide\" : \"\${prefix}Narrow\";\nf64 ratio = 1.5 / 2;\nstring[] hosts = [\"alpha\", \"beta\"];\nu16[][] ranges = [[80, 90], [443]];\nquality textures = \"medium\";\n\nobj window = {\n    u32 width = 1280;\n    u32 height = width_default;\n    local u32 width_default = 720;\n}\n\nobj[] servers = {\n    string host;\n    u16 port = 80;\n}\nservers = [{ host = \"a.example\"; }, { host = \"b.example\"; port = 8443; }];\n\nobj profiles.* = {\n    renderDists render_distance = 8;\n    bool vsync = true;\n}\nprofiles.\"default\" = { render_distance = 4; };\n\nstring env.*;\nenv.\"PATH\" = \"/usr/bin\";\n";
+    string csrc = "template \"full.zt\";\n\nmax_mem_mb = base * 100 + 48;      // a public value, read\ntitle = \"\${prefix}custom\";\nhosts = [\"gamma\"];\ntextures = \"high\";\nwindow.height = 1080;\nservers = [{ host = \"c.example\"; port = 9000 - 1; }];\nprofiles.\"default\".vsync = false;\nprofiles.\"low-end\" = {\n    render_distance = 2;\n}\nenv.\"HOME\" = \"/root\";\n";
+    @_ = File.writeAll(tp, tsrc);
+    u8[..>] errs = [];
+    u8[.] good = config.compileTemplate(tp, errs);
+    Rng r = random.seeded(1);
+    i64 tok = 0;
+    i64 cok = 0;
+    i64 n = 0;
+    while (n < 2000) {
+        u8[..>] m = [];
+        mutate(tsrc, r, m);
+        @_ = File.writeAll(tp, m);
+        u8[..>] e1 = [];
+        u8[.] t @bad = config.compileTemplate(tp, e1);
+        if (bad == 0) {
+            tok++;
+            // Whatever compiles loads: encoding nothing reports only settings not set.
+            u8[..>] js = [];
+            Node[..>] jt = [];
+            JsonParser jp = new JsonParser("{}");
+            Value empty @_ = jp.parse(jt, js);
+            u8[..>] ed = [];
+            u8[..>] ee = [];
+            @_ = config.encode(t, empty, ed, ee);
+            if (ee.contains("malformed") || ee.contains("damaged")) {
+                println("a compiled template that doesn't load: ${t}");
+                print(ee);
+            }
+        }
+        u8[..>] m2 = [];
+        mutate(csrc, r, m2);
+        @_ = File.writeAll(cp, m2);
+        u8[..>] e2 = [];
+        u8[..>] d = [];
+        u8 st = @config.compile(cp, good, d, e2);
+        if (st == 0) {
+            cok++;
+            u8[..>] rs = [];
+            Node[..>] rt = [];
+            Value back @rb = config.read(good, d, rt, rs);
+            if (rb != 0) {
+                println("compiled data that doesn't read: ${status.name(rb)}");
+            }
+        }
+        n++;
+    }
+    @_ = fs.removeAll(dir);
+    println("${n} templates and ${n} configs: none crashed, and each one that compiled read back");
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "2000 templates and 2000 configs: none crashed, and each one that compiled read back\n"
     );
 }

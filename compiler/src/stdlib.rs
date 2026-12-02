@@ -98,6 +98,9 @@ lib! {
     "zink.config", "zink/config/Text.zn";
     "zink.config", "zink/config/Decoder.zn";
     "zink.config", "zink/config/Encoder.zn";
+    "zink.config", "zink/config/Syntax.zn";
+    "zink.config", "zink/config/Values.zn";
+    "zink.config", "zink/config/Templates.zn";
     "zink.csv", "zink/csv/CsvReader.zn";
     "zink.csv", "zink/csv/CsvWriter.zn";
 }

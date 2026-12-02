@@ -2,7 +2,7 @@
 
 > Companion to `DESIGN.md`. A configuration language in Zinkite's syntax: a **template** declares the settings, their types and defaults, and helper functions; a **config** fills it in. Evaluating the two gives plain data.
 > **Updated:** 2026-12-01. First version, from the sketch of 2026-11-30 and the decisions that followed it; enums added the same day. The language has no name yet (§9).
-> **Built:** `config.read` and `config.encode` (§7.2), which read compiled templates and write and read compiled data. Compiling templates and configs from their source comes next.
+> **Built:** `zink.config` (§7.2): `compileTemplate` and `compile`, which compile templates and configs from their source, and `read` and `encode`, which write and read compiled data. Functions (§4.5) and the `zink config` command come next.
 
 **Status labels**, as in `DESIGN.md`:
 - **Decided**: settled, in the sketch or in the discussion after it.
@@ -87,7 +87,10 @@ The result, as JSON would show it:
 ### 3.3 Syntax (Decided)
 - **Expressions, literals, string escapes, interpolation and comments are Zinkite's** (`GRAMMAR.md`): `"${a}${b}"`, `0x1F`, `// ...`, `a < b ? a : b`.
 - **Function bodies are Zinkite's statements without `while`, `do` and the three-part `for`** (§4.5): declarations, assignments, `if`, `switch`, for-each and `return`.
-- **A template is a list of declarations** (settings, objects, enums, functions) **and assignments; a config is a list of assignments**, each ending in `;`, or in the `}` of a block.
+- **A template is a list of declarations** (settings, objects, enums, functions) **and assignments; a config is a list of assignments**, each ending in `;`, or in the `}` of a block. A `;` after a block is allowed, and means nothing.
+- **Numbers are written as in Zinkite**, `1_000`, `0x1F`, `0b101`, `1.5e3`, **but with no suffix**: `255u8` is an error, since the setting gives the type.
+- **Arithmetic on integers is exact**, as Zinkite's arithmetic on literals is (DESIGN §9.1): `200 + 100` is 300, and is an error only when it's given to a `u8`. It never wraps. A result beyond `i128` is an error. Integers and floats mix, as a literal does with a float in Zinkite.
+- **Strings are joined with interpolation**; `+` on strings is an error that says so (§4.6).
 
 ## 4. Templates
 
@@ -140,7 +143,8 @@ profiles.medium.graphics_level = 2;
 - **Only `public` and `local` fields, and functions.** A template's expression never reads a setting, the fields marked with neither, since a config may change them or give them their only value.
 - **So a template is evaluated completely before any config is read**, and nothing it computed goes stale. If a template could read `graphics_level` to compute `render_distance = graphics_level * 8`, a config setting `graphics_level = 2` would leave `render_distance` computed from the default 0.
 - **A setting can't be derived from another.** Where a program needs that, it computes it from the result.
-- **Fields are evaluated in dependency order**, as Zinkite's static initializers are (DESIGN §8.7): one may use another declared later. Fields that depend on each other in a loop are an error that lists the loop.
+- **Fields are evaluated in dependency order**, as Zinkite's static initializers are (DESIGN §8.7): one may use another declared later. A value that needs itself, directly or through others, is an error.
+- **A name is found in the object its value is in first**, then in the objects around it, out to the top level (Proposed), as a Java name is in its nested scopes: in `obj window = { u32 height = default_height; local u32 default_height = 720; }`, `default_height` is `window`'s. `a.b` reads `b` in the object `a`.
 - **Rejected: late binding**, as in Nix and Nickel, where defaults are recomputed after every override. It allows deriving settings from each other, but what a value is depends on every file that touches it, which is the kind of action at a distance this language is meant to avoid.
 
 ### 4.5 Functions (Decided)
@@ -284,16 +288,17 @@ profiles.max = {
 Loading always finishes: nothing recurses, every loop is bounded, and nothing waits on input.
 
 ### 6.2 Errors (Proposed)
-In the compiler's style, at the line to fix, naming the setting and what the template says of it. Template lines aren't named: the compiled template doesn't keep them (§7.3).
+In the compiler's style, at the line to fix, naming the setting and what the template says of it. Template lines aren't named: the compiled template doesn't keep them (§7.3). §2's config with `max_mem_mb` left out and `300` for `medium`'s render distance gives:
 
 ```
-game.zc:7:35: error: 300 doesn't fit in u8
-    profiles.medium.render_distance = 300;
-                                      ^^^
-    help: `profiles.medium.render_distance` is a u8
 game.zc: error: `max_mem_mb` isn't set
-    help: the template declares it without a value, so the config must set it
+game.zc:6:35: error: `profiles.medium.render_distance` is a u8, and 300 doesn't fit in it
+    profiles.medium.render_distance = 300;
+                                      ^
 ```
+
+- **Every problem is reported**, in the order of the template's settings. A template is compiled in steps, its enums, its declarations, its assignments, then its values, and each step reports every problem it finds; the next runs only if there were none, since it builds on what the step before made.
+- **A setting that isn't set has no place**, so its error names only the file.
 
 ## 7. Programs
 
@@ -327,7 +332,7 @@ Value config.read(string compiledTemplate, string data, Node[..>]& tree, u8[..>]
 void config.encode(string compiledTemplate, Value v, u8[..>]& data, u8[..>]& errors)
 ```
 
-- **Built** (2026-12-01): `read` and `encode`, in Zinkite in `compiler/lib/zink/config/`. Their bytes are checked against an encoder written separately from §7.4, and `read` against corrupted and cut data. `compileTemplate` and `compile` come next, then the command.
+- **Built** (2026-12-01), in Zinkite in `compiler/lib/zink/config/`: `read` and `encode`, whose bytes are checked against an encoder written separately from §7.4, and `read` against corrupted and cut data; and `compileTemplate` and `compile`, except for functions, which a template can't declare yet. A config's data is checked to be the bytes `encode` makes from the same values written as JSON, and both compilers against mutated templates and configs. Functions come next, then the command.
 
 - **The programmer pastes the compiled template in** (Decided). `zink config template game.zt` prints it, and it goes in the program's source as a constant, which both calls take:
   ```
@@ -382,6 +387,8 @@ Imem_max_mb;oprofiles>osmall,med,large>Irender_distance;Igraphics_level=0<osmall
 
 - **SHA-256, not a faster hash** (Decided). The hash only tells data compiled for one template from data compiled for another, so any good hash would do: with 96 bits, two templates match by chance about once in 2⁹⁶. SHA-256 is already in the standard library, where xxh3 isn't yet, and every language computes it, so a tool in another language can check a compiled config's header. Its speed doesn't matter: it hashes a few hundred bytes, once, when a template or config is compiled, and `read` hashes nothing.
 - **It is a check, not a protection.** The hash isn't secret: it's in the program and in every compiled config. Anyone who can write a compiled config can give it the right header, so a hash can't stop a forged one; configs that must not be altered would need a key, a MAC or a signature, which is open (§9).
+
+**Objects are grouped where they share their first fields** (Proposed). A run of objects side by side, with the same first field, is written as a group with the fields all of them share, and then each object that has more is entered alone for the rest, as `<osmall>` does above; any other object is written alone. A template's local values and fields aren't written at all. So the same template always compiles to the same string. Fields keep the order they're declared in, so declaring them in another order gives another string, and another hash.
 
 **The `public` functions come with it** (Decided): the functions a config can call, and the `local` functions they call, so `compile` needs nothing but the string (below).
 

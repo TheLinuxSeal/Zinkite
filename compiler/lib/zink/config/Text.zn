@@ -58,14 +58,23 @@ class Text {
         if (quotedEnd(q, 0) != q.len) {
             return #status.INVALID;
         }
-        i64 i = 1;
-        i64 end = q.len - 1;
+        return ## unescape(q[1:q.len - 1], out);
+    }
+
+    // A string's text as written between its quotes, its escapes decoded, appended to out.
+    // INVALID for an escape Zinkite doesn't have.
+    static void unescape(string q, u8[..>]& out) {
+        i64 i = 0;
+        i64 end = q.len;
         while (i < end) {
             u8 c = q[i];
             if (c != '\\') {
                 out +> c;
                 i++;
                 continue;
+            }
+            if (i + 1 >= end) {
+                return #status.INVALID;
             }
             u8 e = q[i + 1];
             i += 2;

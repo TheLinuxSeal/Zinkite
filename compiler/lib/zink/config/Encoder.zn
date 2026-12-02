@@ -5,24 +5,56 @@ import zink.data.*;
 // What encoding writes: the data, the errors, and where it is, for the errors.
 root Out {
     u8[..>] data;
-    u8[..>] errors;
+    Problem[..>] problems;
+    u8[..>] messages;
     u8[..~] path;           // the setting being written: `profiles."max".render_distance`
     u8[..>] scratch;        // decoded keys and strings, kept while views of them are used
     BitWriter bw;
+    u32 line;               // where the value being written is in its source, if it has one
+    u32 column;
 
     new() {
         bw = new BitWriter();
+        line = 0;
+        column = 0;
     }
 
-    // An error about the setting at path.
+    // An error about the setting at path, at the value being written.
     mut void fail(string message) {
+        i64 at = messages.len;
         if (path.len == 0) {
-            errors.append("the config ");
+            messages.append("the config ");
         } else {
-            errors.append("`${path}` ");
+            messages.append("`${path}` ");
         }
-        errors.append(message);
-        errors +> 10;
+        messages.append(message);
+        problems +> new Problem(line, column, at, messages.len);
+    }
+
+    // Makes v's place, if it has one, the place of errors; what back takes to undo it.
+    mut i64 at(Value v) {
+        i64 saved = ((i64) line << 32) | (i64) column;
+        if (v.exists() && v.tree[v.index].line > 0) {
+            line = v.tree[v.index].line;
+            column = (u32) v.tree[v.index].column;
+        }
+        return saved;
+    }
+
+    mut void back(i64 saved) {
+        line = (u32) (saved >> 32);
+        column = (u32) (saved & 0xFFFFFFFF);
+    }
+
+    // The problems, one a line: `3:12: ` before each that has a place.
+    void report(u8[..>]& out) {
+        for (Problem p : problems) {
+            if (p.line > 0) {
+                out.append("${p.line}:${p.column}: ");
+            }
+            out.append(messages[p.start:p.end]);
+            out +> 10;
+        }
     }
 
     // Into a field, an entry or an element; what pop takes to come back out.
@@ -63,6 +95,12 @@ class Encoder {
     // An object's settings from v, an object or absent. dflt is a default entry, element or
     // object field, whose values come before the template's own defaults, or -1.
     static void object(Schema& sc, i64 obj, Value v, i64 dflt, Out& o) {
+        i64 saved = o.at(v);
+        objectHere(sc, obj, v, dflt, o);
+        o.back(saved);
+    }
+
+    static void objectHere(Schema& sc, i64 obj, Value v, i64 dflt, Out& o) {
         if (v.exists() && v.kind() != Kind.OBJECT) {
             o.fail("is an object, and this is ${kindName(v.kind())}");
             return;
@@ -72,7 +110,9 @@ class Encoder {
                 i64 c = sc.child(obj, e.key);
                 if (c < 0 || sc.nodes[c].pub) {
                     i64 mark = o.field(e.key);
+                    i64 saved = o.at(e.value);
                     o.fail(c < 0 ? "isn't a setting of the template" : "can only be read, not set");
+                    o.back(saved);
                     o.pop(mark);
                 }
             }
@@ -134,6 +174,12 @@ class Encoder {
     // A `.*` setting: the template's default entries, merged with v's entries of the same
     // key, then v's other entries. None at all when neither gives any.
     static void entries(Schema& sc, i64 s, Value v, i64 dflt, Out& o) {
+        i64 saved = o.at(v);
+        entriesHere(sc, s, v, dflt, o);
+        o.back(saved);
+    }
+
+    static void entriesHere(Schema& sc, i64 s, Value v, i64 dflt, Out& o) {
         if (v.exists() && v.kind() != Kind.OBJECT) {
             o.fail("holds entries under keys, and this is ${kindName(v.kind())}");
             return;
@@ -276,6 +322,12 @@ class Encoder {
 
     // A value, or an array of dims dimensions, from a tree.
     static void fromValue(Schema& sc, i64 s, i64 dims, Value v, Out& o) {
+        i64 saved = o.at(v);
+        fromValueHere(sc, s, dims, v, o);
+        o.back(saved);
+    }
+
+    static void fromValueHere(Schema& sc, i64 s, i64 dims, Value v, Out& o) {
         SNode n = sc.nodes[s];
         if (dims == 0) {
             if (n.letter == 'o') {

@@ -24,6 +24,15 @@ class SNode {
     i64 first;          // its first child, or -1
     i64 last;
     i64 next;           // its next sibling, or -1
+    i64 parent;         // what it's in, or -1 for the top level
+    // Compiling a template only:
+    bool local;         // `local`: the template's own; not in the compiled template
+    i64 expr;           // the syntax node of its value, or -1
+    u32 line;           // where it's declared
+    u32 column;
+    bool assigned;      // given its value by an assignment, so it can't be given another
+    u8 state;           // its value: 0 not yet evaluated, 1 being evaluated, 2 evaluated
+    i64 val;            // its value, a node of the evaluator's tree, or -1
 
     new(SKind kind, u8 letter, string name) {
         this.kind = kind;
@@ -38,6 +47,14 @@ class SNode {
         this.first = -1;
         this.last = -1;
         this.next = -1;
+        this.parent = -1;
+        this.local = false;
+        this.expr = -1;
+        this.assigned = false;
+        this.line = 0;
+        this.column = 0;
+        this.state = 0;
+        this.val = -1;
     }
 }
 
@@ -59,6 +76,7 @@ class FuncDef {
 
 // A compiled template, read (CONFIG.md §7.3). Node 0 is the top level.
 root Schema {
+    u8[..>] text;               // values a template compiler wrote, which nodes view
     SNode[..>] nodes;
     EnumDef[..>] enums;
     string[..>] enumValues;     // the values as written, quoted for a string enum
@@ -337,9 +355,10 @@ root Schema {
     }
 
     // Appends s as the last child of parent; its index.
-    private mut i64 add(i64 parent, SNode s) {
+    mut i64 add(i64 parent, SNode s) {
         i64 at = nodes.len;
         nodes +> s;
+        nodes[at].parent = parent;
         if (nodes[parent].first < 0) {
             nodes[parent].first = at;
         } else {

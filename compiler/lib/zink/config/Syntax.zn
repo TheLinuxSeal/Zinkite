@@ -1,0 +1,760 @@
+package zink.config;
+
+// A problem found in a template or a config: where, and its message, which is
+// messages[start:end] in whatever holds it.
+class Problem {
+    u32 line;           // 0 when it has no place in the source
+    u32 column;
+    i64 start;
+    i64 end;
+}
+
+enum TK { IDENT, INT, FLOAT, STRING, PUNCT, END }
+
+// A token: source[start:end].
+class Tok {
+    TK kind;
+    i64 start;
+    i64 end;
+    u32 line;
+    u32 column;
+}
+
+// What a syntax node is (CONFIG.md §3.3).
+enum AK {
+    TEMPLATE,       // `template "path";`: the string is its child
+    SETTING_DECL,   // children: TYPE, PATH, and the default, if any
+    OBJ_DECL,       // dims; children: PATH, BLOCK
+    ENUM_DECL,      // text: its name; children: TYPE, then the values
+    FUNC_DECL,      // a function: not compiled yet
+    ASSIGN,         // children: PATH, then the value or a BLOCK
+    BLOCK,          // children: declarations and assignments
+    PATH,           // children: the segments
+    SEG_NAME,       // text: the name
+    SEG_KEY,        // text: the key, quoted, as written
+    SEG_GROUP,      // children: SEG_NAMEs
+    SEG_STAR,       // `.*`
+    TYPE,           // text: the type's name; dims: its `[]`s
+    INT,            // text: the digits
+    FLOAT,
+    STR,            // children: STR_TEXT, and the expressions interpolated
+    STR_TEXT,       // text: a run of the string as written, escapes and all
+    BOOL,           // text: true or false
+    REF,            // a name read: children SEG_NAMEs, a.b.c
+    ARRAY,          // children: the elements
+    UNARY,          // text: the operator; one child
+    BINARY,         // text: the operator; two children
+    TERNARY         // three children
+}
+
+class ANode {
+    AK kind;
+    string text;
+    i64 dims;
+    bool pub;
+    bool local;
+    u32 line;
+    u32 column;
+    i64 first;
+    i64 last;
+    i64 next;
+
+    new(AK kind, string text, u32 line, u32 column) {
+        this.kind = kind;
+        this.text = text;
+        this.dims = 0;
+        this.pub = false;
+        this.local = false;
+        this.line = line;
+        this.column = column;
+        this.first = -1;
+        this.last = -1;
+        this.next = -1;
+    }
+}
+
+// A template's or a config's source, as tokens and then syntax nodes (CONFIG.md §3.3):
+// Zinkite's literals, escapes, comments and expressions, without its statements.
+root Syntax {
+    Tok[..>] toks;
+    ANode[..>] nodes;
+    Problem[..>] problems;
+    u8[..>] messages;
+    i64 pos;            // the next token
+    i64 limit;          // the end of the tokens being parsed
+
+    new() {
+        pos = 0;
+        limit = 0;
+    }
+
+    // A problem at a token, or at a node.
+    mut void problemAt(u32 line, u32 column, string message) {
+        i64 at = messages.len;
+        messages.append(message);
+        problems +> new Problem(line, column, at, messages.len);
+    }
+
+    // A problem at the next token; at the end, just after the last one.
+    mut void fail(string message) {
+        i64 at = min(pos, limit - 1);
+        Tok t = toks[at];
+        if (t.kind == TK.END && at > 0 && toks[at - 1].kind != TK.END) {
+            Tok p = toks[at - 1];
+            problemAt(p.line, p.column + (u32) (p.end - p.start), message);
+            return;
+        }
+        problemAt(t.line, t.column, message);
+    }
+
+    // The source's tokens; then its statements, children of node 0, a BLOCK.
+    mut void parse(string src) {
+        toks.clear();
+        nodes.clear();
+        lex(src, 0, src.len, 1, 1);
+        nodes +> new ANode(AK.BLOCK, "", 1, 1);
+        if (problems.len > 0) {
+            return;
+        }
+        pos = 0;
+        limit = toks.len;
+        if (isIdent(src, "template")) {
+            Tok t = tok(pos);
+            pos++;
+            i64 n = add(0, new ANode(AK.TEMPLATE, "", t.line, t.column));
+            if (tok(pos).kind != TK.STRING) {
+                fail("`template` needs the template's path, as a string");
+                return;
+            }
+            link(n, str(src));
+            if (!punct(src, ";")) {
+                fail("expected `;` after the template's path");
+                return;
+            }
+        }
+        while (tok(pos).kind != TK.END && problems.len == 0) {
+            statement(src, 0);
+        }
+    }
+
+    // ---------------------------------------------------------------- tokens
+
+    mut void lex(string src, i64 from, i64 to, u32 line0, u32 col0) {
+        i64 i = from;
+        u32 line = line0;
+        u32 col = col0;
+        while (true) {
+            // Spaces and comments.
+            while (i < to) {
+                u8 c = src[i];
+                if (c == 10) {
+                    line++;
+                    col = 1;
+                    i++;
+                } else if (c == ' ' || c == 9 || c == 13) {
+                    col++;
+                    i++;
+                } else if (c == '/' && i + 1 < to && src[i + 1] == '/') {
+                    while (i < to && src[i] != 10) {
+                        i++;
+                    }
+                } else if (c == '/' && i + 1 < to && src[i + 1] == '*') {
+                    i += 2;
+                    col += 2;
+                    while (i + 1 < to && !(src[i] == '*' && src[i + 1] == '/')) {
+                        if (src[i] == 10) {
+                            line++;
+                            col = 1;
+                        } else {
+                            col++;
+                        }
+                        i++;
+                    }
+                    if (i + 1 >= to) {
+                        problemAt(line, col, "this comment isn't closed with `*/`");
+                        return;
+                    }
+                    i += 2;
+                    col += 2;
+                } else {
+                    break;
+                }
+            }
+            if (i >= to) {
+                toks +> new Tok(TK.END, to, to, line, col);
+                return;
+            }
+            i64 start = i;
+            u8 c = src[i];
+            TK kind = TK.PUNCT;
+            if (c.isAlpha() || c == '_') {
+                kind = TK.IDENT;
+                while (i < to && (src[i].isAlpha() || src[i].isDigit() || src[i] == '_')) {
+                    i++;
+                }
+            } else if (c.isDigit()) {
+                kind = TK.INT;
+                if (c == '0' && i + 1 < to && (src[i + 1] == 'x' || src[i + 1] == 'b')) {
+                    i += 2;
+                    while (i < to && (src[i].isDigit() || ((src[i] | 32) >= 'a' && (src[i] | 32) <= 'f') || src[i] == '_')) {
+                        i++;
+                    }
+                } else {
+                    while (i < to && (src[i].isDigit() || src[i] == '_')) {
+                        i++;
+                    }
+                    if (i + 1 < to && src[i] == '.' && src[i + 1].isDigit()) {
+                        kind = TK.FLOAT;
+                        i++;
+                        while (i < to && (src[i].isDigit() || src[i] == '_')) {
+                            i++;
+                        }
+                    }
+                    if (i < to && (src[i] == 'e' || src[i] == 'E')) {
+                        i64 j = i + 1;
+                        if (j < to && (src[j] == '+' || src[j] == '-')) {
+                            j++;
+                        }
+                        if (j < to && src[j].isDigit()) {
+                            kind = TK.FLOAT;
+                            i = j;
+                            while (i < to && src[i].isDigit()) {
+                                i++;
+                            }
+                        }
+                    }
+                }
+                if (i < to && (src[i].isAlpha() || src[i] == '_')) {
+                    problemAt(line, col, "a number in a config has no suffix: the template gives its type");
+                    return;
+                }
+            } else if (c == '"') {
+                kind = TK.STRING;
+                i64 end = stringEnd(src, i, to);
+                if (end < 0) {
+                    problemAt(line, col, "this string isn't closed on its line");
+                    return;
+                }
+                i = end;
+            } else {
+                i++;
+                if (i < to) {
+                    u8 d = src[i];
+                    if ((d == '=' && (c == '=' || c == '!' || c == '<' || c == '>')) || (c == '&' && d == '&') || (c == '|' && d == '|')) {
+                        i++;
+                    }
+                }
+                if (!";,.={}[]()?:+-*/%!<>&|".contains(c)) {
+                    problemAt(line, col, "`${src[start:i]}` isn't part of the config language");
+                    return;
+                }
+            }
+            toks +> new Tok(kind, start, i, line, col);
+            col += (u32) (i - start);
+        }
+    }
+
+    // Where a string starting at i ends, after its quote: -1 if it doesn't close on its
+    // line. `${...}` inside it may hold strings of its own.
+    static i64 stringEnd(string src, i64 from, i64 to) {
+        i64 i = from + 1;
+        while (i < to) {
+            u8 c = src[i];
+            if (c == 10) {
+                return -1;
+            }
+            if (c == '\\') {
+                i += 2;
+                continue;
+            }
+            if (c == '"') {
+                return i + 1;
+            }
+            if (c == '$' && i + 1 < to && src[i + 1] == '{') {
+                i = interpolationEnd(src, i + 2, to);
+                if (i < 0) {
+                    return -1;
+                }
+                continue;
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    // Where a `${...}` whose expression starts at i ends, after its `}`; -1 if it doesn't.
+    static i64 interpolationEnd(string src, i64 from, i64 to) {
+        i64 i = from;
+        i64 depth = 0;
+        while (i < to) {
+            u8 c = src[i];
+            if (c == 10) {
+                return -1;
+            }
+            if (c == '"') {
+                i = stringEnd(src, i, to);
+                if (i < 0) {
+                    return -1;
+                }
+                continue;
+            }
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                if (depth == 0) {
+                    return i + 1;
+                }
+                depth--;
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    // ---------------------------------------------------------------- statements
+
+    // A declaration or an assignment, as a child of parent.
+    mut void statement(string src, i64 parent) {
+        if (punct(src, ";")) {
+            return;     // an empty statement, as after a block: `x = { ... };`
+        }
+        Tok t = tok(pos);
+        bool pub = isIdent(src, "public");
+        bool local = isIdent(src, "local");
+        if (pub || local) {
+            pos++;
+        }
+        if (isIdent(src, "enum") && !pub && !local) {
+            enumDecl(src, parent);
+            return;
+        }
+        if (isIdent(src, "obj")) {
+            pos++;
+            i64 n = add(parent, new ANode(AK.OBJ_DECL, "", t.line, t.column));
+            nodes[n].pub = pub;
+            nodes[n].local = local;
+            while (punctIs(src, "[")) {
+                pos++;
+                if (!punct(src, "]")) {
+                    fail("expected `]`: `obj[]` is an array of objects");
+                    return;
+                }
+                nodes[n].dims += 1;
+            }
+            path(src, n);
+            if (problems.len > 0) {
+                return;
+            }
+            if (!punct(src, "=") || !punctIs(src, "{")) {
+                fail("expected `= {`, and the object's fields");
+                return;
+            }
+            block(src, n);
+            return;
+        }
+        // A type and a name start a declaration; a name and `=`, `.` or a key an assignment.
+        bool decl = pub || local;
+        if (!decl && tok(pos).kind == TK.IDENT) {
+            TK next = tok(pos + 1).kind;
+            decl = next == TK.IDENT || (punctAt(src, pos + 1, "[") && punctAt(src, pos + 2, "]"));
+        }
+        if (decl) {
+            if (tok(pos).kind != TK.IDENT) {
+                fail("expected a type");
+                return;
+            }
+            Tok tt = tok(pos);
+            pos++;
+            i64 dims = 0;
+            while (punctIs(src, "[")) {
+                pos++;
+                if (!punct(src, "]")) {
+                    fail("expected `]`");
+                    return;
+                }
+                dims++;
+            }
+            if (tok(pos).kind == TK.IDENT && punctAt(src, pos + 1, "(")) {
+                add(parent, new ANode(AK.FUNC_DECL, "", t.line, t.column));
+                fail("functions aren't compiled yet");
+                return;
+            }
+            i64 n = add(parent, new ANode(AK.SETTING_DECL, "", t.line, t.column));
+            nodes[n].pub = pub;
+            nodes[n].local = local;
+            i64 ty = add(n, new ANode(AK.TYPE, src[tt.start:tt.end], tt.line, tt.column));
+            nodes[ty].dims = dims;
+            path(src, n);
+            if (problems.len > 0) {
+                return;
+            }
+            if (punct(src, "=")) {
+                expr(src, n);
+            }
+            if (!punct(src, ";")) {
+                fail("expected `;` after the declaration");
+            }
+            return;
+        }
+        i64 n = add(parent, new ANode(AK.ASSIGN, "", t.line, t.column));
+        path(src, n);
+        if (problems.len > 0) {
+            return;
+        }
+        if (!punct(src, "=")) {
+            fail("expected `=` and a value");
+            return;
+        }
+        if (punctIs(src, "{")) {
+            block(src, n);
+            return;
+        }
+        expr(src, n);
+        if (!punct(src, ";")) {
+            fail("expected `;` after the value");
+        }
+    }
+
+    // `enum T name {a, b, c}`
+    mut void enumDecl(string src, i64 parent) {
+        Tok t = tok(pos);
+        pos++;
+        if (tok(pos).kind != TK.IDENT || tok(pos + 1).kind != TK.IDENT) {
+            fail("expected the enum's type and name: `enum u32 sizes {1, 2, 4}`");
+            return;
+        }
+        Tok tt = tok(pos);
+        Tok nt = tok(pos + 1);
+        pos += 2;
+        i64 n = add(parent, new ANode(AK.ENUM_DECL, src[nt.start:nt.end], t.line, t.column));
+        add(n, new ANode(AK.TYPE, src[tt.start:tt.end], tt.line, tt.column));
+        if (punctIs(src, "=")) {
+            fail("an enum is written with no `=`: `enum u32 sizes {1, 2, 4}`");
+            return;
+        }
+        if (!punct(src, "{")) {
+            fail("expected `{` and the enum's values");
+            return;
+        }
+        while (!punctIs(src, "}") && problems.len == 0) {
+            expr(src, n);
+            if (!punctIs(src, "}") && !punct(src, ",")) {
+                fail("expected `,` or `}`");
+                return;
+            }
+        }
+        pos++;
+    }
+
+    // `{` statements `}`, as a BLOCK child of parent.
+    mut void block(string src, i64 parent) {
+        Tok t = tok(pos);
+        pos++;
+        i64 b = add(parent, new ANode(AK.BLOCK, "", t.line, t.column));
+        while (!punctIs(src, "}") && problems.len == 0) {
+            if (tok(pos).kind == TK.END) {
+                problemAt(t.line, t.column, "this `{` isn't closed");
+                return;
+            }
+            statement(src, b);
+        }
+        pos++;
+    }
+
+    // a.b."key".[x, y].*
+    mut void path(string src, i64 parent) {
+        Tok t = tok(pos);
+        i64 p = add(parent, new ANode(AK.PATH, "", t.line, t.column));
+        while (true) {
+            Tok s = tok(pos);
+            if (s.kind == TK.IDENT) {
+                add(p, new ANode(AK.SEG_NAME, src[s.start:s.end], s.line, s.column));
+                pos++;
+            } else if (s.kind == TK.STRING) {
+                if (nodes[p].first < 0) {
+                    fail("a key comes after the name of what holds it: `profiles.\"max\"`");
+                    return;
+                }
+                add(p, new ANode(AK.SEG_KEY, src[s.start:s.end], s.line, s.column));
+                pos++;
+            } else if (punctIs(src, "[") && nodes[p].first >= 0) {
+                pos++;
+                i64 g = add(p, new ANode(AK.SEG_GROUP, "", s.line, s.column));
+                while (tok(pos).kind == TK.IDENT) {
+                    Tok nt = tok(pos);
+                    add(g, new ANode(AK.SEG_NAME, src[nt.start:nt.end], nt.line, nt.column));
+                    pos++;
+                    if (!punct(src, ",")) {
+                        break;
+                    }
+                }
+                if (!punct(src, "]") || nodes[g].first < 0) {
+                    fail("expected names and `]`: `profiles.[small, large]`");
+                    return;
+                }
+            } else if (punctIs(src, "*") && nodes[p].first >= 0) {
+                add(p, new ANode(AK.SEG_STAR, "", s.line, s.column));
+                pos++;
+            } else {
+                fail("expected a name");
+                return;
+            }
+            if (!punctIs(src, ".")) {
+                return;
+            }
+            pos++;
+        }
+    }
+
+    // ---------------------------------------------------------------- expressions
+
+    mut void expr(string src, i64 parent) {
+        ternary(src, parent);
+    }
+
+    mut void ternary(string src, i64 parent) {
+        i64 mark = nodes.len;
+        binary(src, parent, 0);
+        if (!punctIs(src, "?") || problems.len > 0) {
+            return;
+        }
+        Tok t = tok(pos);
+        pos++;
+        i64 cond = lastChild(parent, mark);
+        i64 n = wrap(parent, cond, new ANode(AK.TERNARY, "?", t.line, t.column));
+        ternary(src, n);
+        if (!punct(src, ":")) {
+            fail("expected `:` in `a ? b : c`");
+            return;
+        }
+        ternary(src, n);
+    }
+
+    // Operators by precedence, loosest first.
+    static string level(i64 l) {
+        if (l == 0) { return "||"; }
+        if (l == 1) { return "&&"; }
+        if (l == 2) { return "== !="; }
+        if (l == 3) { return "< <= > >="; }
+        if (l == 4) { return "+ -"; }
+        return "* / %";
+    }
+
+    mut void binary(string src, i64 parent, i64 l) {
+        if (l > 5) {
+            unary(src, parent);
+            return;
+        }
+        i64 mark = nodes.len;
+        binary(src, parent, l + 1);
+        while (problems.len == 0 && tok(pos).kind == TK.PUNCT && isOp(level(l), src[tok(pos).start:tok(pos).end])) {
+            Tok t = tok(pos);
+            pos++;
+            i64 left = lastChild(parent, mark);
+            i64 n = wrap(parent, left, new ANode(AK.BINARY, src[t.start:t.end], t.line, t.column));
+            binary(src, n, l + 1);
+            mark = n;
+        }
+    }
+
+    static bool isOp(string ops, string op) {
+        for (string o : ops.splitBy(" ")) {
+            if (o == op) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    mut void unary(string src, i64 parent) {
+        if (punctIs(src, "-") || punctIs(src, "!")) {
+            Tok t = tok(pos);
+            pos++;
+            i64 n = add(parent, new ANode(AK.UNARY, src[t.start:t.end], t.line, t.column));
+            unary(src, n);
+            return;
+        }
+        primary(src, parent);
+    }
+
+    mut void primary(string src, i64 parent) {
+        Tok t = tok(pos);
+        if (t.kind == TK.INT) {
+            add(parent, new ANode(AK.INT, src[t.start:t.end], t.line, t.column));
+            pos++;
+        } else if (t.kind == TK.FLOAT) {
+            add(parent, new ANode(AK.FLOAT, src[t.start:t.end], t.line, t.column));
+            pos++;
+        } else if (t.kind == TK.STRING) {
+            link(parent, str(src));
+        } else if (t.kind == TK.IDENT) {
+            string word = src[t.start:t.end];
+            if (word == "true" || word == "false") {
+                add(parent, new ANode(AK.BOOL, word, t.line, t.column));
+                pos++;
+                return;
+            }
+            i64 r = add(parent, new ANode(AK.REF, "", t.line, t.column));
+            while (true) {
+                Tok s = tok(pos);
+                if (s.kind != TK.IDENT) {
+                    fail("expected a name after `.`");
+                    return;
+                }
+                add(r, new ANode(AK.SEG_NAME, src[s.start:s.end], s.line, s.column));
+                pos++;
+                if (punctIs(src, "(")) {
+                    fail("functions aren't compiled yet");
+                    return;
+                }
+                if (!punctIs(src, ".")) {
+                    return;
+                }
+                pos++;
+            }
+        } else if (punctIs(src, "(")) {
+            pos++;
+            expr(src, parent);
+            if (!punct(src, ")")) {
+                fail("expected `)`");
+            }
+        } else if (punctIs(src, "[")) {
+            pos++;
+            i64 a = add(parent, new ANode(AK.ARRAY, "", t.line, t.column));
+            while (!punctIs(src, "]") && problems.len == 0) {
+                if (punctIs(src, "{")) {
+                    block(src, a);
+                } else {
+                    expr(src, a);
+                }
+                if (!punctIs(src, "]") && !punct(src, ",")) {
+                    fail("expected `,` or `]`");
+                    return;
+                }
+            }
+            pos++;
+        } else {
+            fail("expected a value");
+        }
+    }
+
+    // A string token, as an STR node: its runs of text, and the expressions in `${...}`,
+    // lexed and parsed where they are.
+    mut i64 str(string src) {
+        Tok t = tok(pos);
+        pos++;
+        i64 n = nodes.len;
+        nodes +> new ANode(AK.STR, src[t.start:t.end], t.line, t.column);
+        i64 i = t.start + 1;
+        i64 run = i;
+        i64 end = t.end - 1;
+        while (i < end) {
+            if (src[i] == '\\') {
+                i += 2;
+                continue;
+            }
+            if (src[i] == '$' && i + 1 < end && src[i + 1] == '{') {
+                if (i > run) {
+                    add(n, new ANode(AK.STR_TEXT, src[run:i], t.line, t.column));
+                }
+                i64 close = interpolationEnd(src, i + 2, end + 1);
+                i64 savedPos = pos;
+                i64 savedLimit = limit;
+                pos = toks.len;
+                lex(src, i + 2, close - 1, t.line, t.column + (u32) (i + 2 - t.start));
+                limit = toks.len;
+                expr(src, n);
+                if (problems.len == 0 && tok(pos).kind != TK.END) {
+                    fail("expected `}` to end the interpolation");
+                }
+                pos = savedPos;
+                limit = savedLimit;
+                i = close;
+                run = i;
+                continue;
+            }
+            i++;
+        }
+        if (end > run) {
+            add(n, new ANode(AK.STR_TEXT, src[run:end], t.line, t.column));
+        }
+        return n;
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    mut i64 add(i64 parent, ANode a) {
+        i64 at = nodes.len;
+        nodes +> a;
+        return link(parent, at);
+    }
+
+    // Makes the node at `at` parent's last child.
+    mut i64 link(i64 parent, i64 at) {
+        if (nodes[parent].first < 0) {
+            nodes[parent].first = at;
+        } else {
+            nodes[nodes[parent].last].next = at;
+        }
+        nodes[parent].last = at;
+        return at;
+    }
+
+    // parent's last child, which was added at or after mark.
+    i64 lastChild(i64 parent, i64 mark) {
+        return nodes[parent].last;
+    }
+
+    // Replaces parent's last child, `old`, with a new node `a` whose first child is `old`.
+    mut i64 wrap(i64 parent, i64 old, ANode a) {
+        i64 at = nodes.len;
+        nodes +> a;
+        // Unlink old from parent: find its previous sibling.
+        if (nodes[parent].first == old) {
+            nodes[parent].first = at;
+        } else {
+            i64 c = nodes[parent].first;
+            while (nodes[c].next != old) {
+                c = nodes[c].next;
+            }
+            nodes[c].next = at;
+        }
+        nodes[parent].last = at;
+        nodes[old].next = -1;
+        nodes[at].first = old;
+        nodes[at].last = old;
+        return at;
+    }
+
+    // Token i of the range being parsed; past its end, its END token, so a parse that
+    // stopped at a problem never reads beyond it.
+    Tok tok(i64 i) {
+        return toks[i < limit ? i : limit - 1];
+    }
+
+    bool isIdent(string src, string word) {
+        Tok t = tok(pos);
+        return t.kind == TK.IDENT && src[t.start:t.end] == word;
+    }
+
+    bool punctIs(string src, string p) {
+        return punctAt(src, pos, p);
+    }
+
+    bool punctAt(string src, i64 at, string p) {
+        if (at >= limit) {
+            return false;
+        }
+        Tok t = toks[at];
+        return t.kind == TK.PUNCT && src[t.start:t.end] == p;
+    }
+
+    // Takes the punctuation p if it's next.
+    mut bool punct(string src, string p) {
+        if (punctIs(src, p)) {
+            pos++;
+            return true;
+        }
+        return false;
+    }
+}

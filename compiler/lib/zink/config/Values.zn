@@ -1,0 +1,568 @@
+package zink.config;
+
+import zink.data.*;
+
+// What assignments set: objects and values, merged as the assignments come (CONFIG.md §5.1),
+// then written out as a zink.data tree.
+class VNode {
+    string key;         // a field's name, or an entry's key, decoded
+    bool leaf;          // a value, Ev.vals[val]; otherwise an object of its children
+    i64 val;
+    u32 line;
+    u32 column;
+    i64 first;
+    i64 last;
+    i64 next;
+
+    new(string key, u32 line, u32 column) {
+        this.key = key;
+        this.leaf = false;
+        this.val = -1;
+        this.line = line;
+        this.column = column;
+        this.first = -1;
+        this.last = -1;
+        this.next = -1;
+    }
+}
+
+// Evaluating a template's or a config's expressions (CONFIG.md §3.3, §4.4). Each value is a
+// subtree of zink.data nodes in vals, its text in vstrings, so a config's result is a tree
+// like any parser's. Integers are exact, as Zinkite's arithmetic on literals is, and are
+// checked against a setting's type when they're assigned to it, never wrapped.
+root Ev {
+    Node[..>] vals;
+    u8[..>] vstrings;
+    VNode[..>] vnodes;
+    i64[..~] stack;         // values evaluated, while what holds them is built
+    bool template;          // a template's: it reads public and local values; a config public ones
+    i64 scope;              // the object whose values are being evaluated: names are found in it first
+
+    new() {
+        template = false;
+        scope = 0;
+    }
+
+    mut i64 eval(Syntax& sy, Schema& sc, i64 n, i64 schema) {
+        ANode a = sy.nodes[n];
+        switch (a.kind) {
+            case INT => { return integer(sy, a); }
+            case FLOAT => { return leaf(Kind.FLOAT, plain(a.text), a.line, a.column); }
+            case BOOL => { return leaf(Kind.BOOL, a.text == "true" ? "true" : "false", a.line, a.column); }
+            case STR => { return text(sy, sc, n); }
+            case REF => { return ref(sy, sc, n); }
+            case ARRAY => { return array(sy, sc, n, schema); }
+            case BLOCK => { return block(sy, sc, n, schema, false); }
+            case UNARY => { return unary(sy, sc, n); }
+            case BINARY => { return binary(sy, sc, n); }
+            case TERNARY => {
+                i64 c = a.first;
+                i64 cond = eval(sy, sc, c, -1);
+                if (cond < 0) {
+                    return -1;
+                }
+                if (vals[cond].kind != Kind.BOOL) {
+                    return bad(sy, a, "the condition of `?:` is a bool");
+                }
+                i64 yes = sy.nodes[c].next;
+                return eval(sy, sc, vals[cond].text == "true" ? yes : sy.nodes[yes].next, schema);
+            }
+            default => { return bad(sy, a, "this isn't a value"); }
+        }
+    }
+
+    mut i64 bad(Syntax& sy, ANode a, string message) {
+        sy.problemAt(a.line, a.column, message);
+        return -1;
+    }
+
+    mut i64 leaf(Kind kind, string text, u32 line, u32 column) {
+        i64 at = vals.len;
+        vals +> new Node(kind, 0, (u16) min((i64) column, 65535), 1, 0, line, text);
+        return at;
+    }
+
+    // text without its `_`s, in vstrings.
+    mut string plain(string text) {
+        i64 at = vstrings.len;
+        for (u8 c : text) {
+            if (c != '_') {
+                vstrings +> c;
+            }
+        }
+        return vstrings[at:vstrings.len];
+    }
+
+    // An integer literal, in decimal.
+    mut i64 integer(Syntax& sy, ANode a) {
+        string d = plain(a.text);
+        if (d.len > 2 && d[0] == '0' && (d[1] == 'x' || d[1] == 'b')) {
+            u128 v @e = u128.parse(d[2:d.len], d[1] == 'x' ? 16 : 2);
+            if (e != 0) {
+                return bad(sy, a, "this number is too large to be a value");
+            }
+            i64 at = vstrings.len;
+            vstrings.append("${v}");
+            d = vstrings[at:vstrings.len];
+        }
+        return leaf(Kind.INT, d, a.line, a.column);
+    }
+
+    // A string: its runs, escapes decoded, and its interpolations' values as text.
+    mut i64 text(Syntax& sy, Schema& sc, i64 n) {
+        ANode a = sy.nodes[n];
+        i64 mark = stack.len;
+        i64 c = a.first;
+        while (c >= 0) {
+            if (sy.nodes[c].kind != AK.STR_TEXT) {
+                i64 v = eval(sy, sc, c, -1);
+                if (v < 0) {
+                    stack.truncate(mark);
+                    return -1;
+                }
+                Kind k = vals[v].kind;
+                if (k == Kind.ARRAY || k == Kind.OBJECT) {
+                    stack.truncate(mark);
+                    return bad(sy, sy.nodes[c], "an array or an object can't be put in a string");
+                }
+                stack +> v;
+            }
+            c = sy.nodes[c].next;
+        }
+        i64 at = vstrings.len;
+        c = a.first;
+        i64 k = mark;
+        while (c >= 0) {
+            if (sy.nodes[c].kind == AK.STR_TEXT) {
+                u8 e = @Text.unescape(sy.nodes[c].text, vstrings);
+                if (e != 0) {
+                    stack.truncate(mark);
+                    return bad(sy, a, "this string has an escape Zinkite doesn't");
+                }
+            } else {
+                string t = vals[stack[k]].text;
+                for (i64 i = 0; i < t.len; i++) {
+                    vstrings +> t[i];
+                }
+                k++;
+            }
+            c = sy.nodes[c].next;
+        }
+        stack.truncate(mark);
+        return leaf(Kind.STRING, vstrings[at:vstrings.len], a.line, a.column);
+    }
+
+    // A value read by its name: a template's public and local values, a config's public ones
+    // (CONFIG.md §4.4, §5.2).
+    mut i64 ref(Syntax& sy, Schema& sc, i64 n) {
+        ANode a = sy.nodes[n];
+        // The first name is found in the scope, or the object around it, out to the top.
+        i64 s = scope;
+        string first = sy.nodes[a.first].text;
+        while (s > 0 && sc.child(s, first) < 0) {
+            s = sc.nodes[s].parent;
+        }
+        bool pub = false;
+        bool local = false;
+        i64 c = a.first;
+        while (c >= 0) {
+            i64 ch = sc.child(s, sy.nodes[c].text);
+            if (ch < 0) {
+                return bad(sy, sy.nodes[c], "there's no value called `${sy.nodes[c].text}` here");
+            }
+            s = ch;
+            pub = pub || sc.nodes[s].pub;
+            local = local || sc.nodes[s].local;
+            c = sy.nodes[c].next;
+        }
+        SNode node = sc.nodes[s];
+        if (node.kind != SKind.SETTING || node.entries) {
+            return bad(sy, a, "this names an object, and only a value can be read");
+        }
+        if (template) {
+            if (!pub && !local) {
+                return bad(sy, a, "a template reads only public and local values, and a config may change this setting (CONFIG.md §4.4)");
+            }
+            return valueOf(sy, sc, s);
+        }
+        if (!pub) {
+            return bad(sy, a, "a config reads only the template's public values (CONFIG.md §5.2)");
+        }
+        if (sc.nodes[s].state == 2) {
+            return sc.nodes[s].val;
+        }
+        i64 v = fromText(sc, s, node.dims, node.value, a.line, a.column);
+        sc.nodes[s].state = 2;
+        sc.nodes[s].val = v;
+        return v;
+    }
+
+    // A template's value, evaluated the first time it's needed, so values may use ones
+    // declared after them; a value that needs itself is an error.
+    mut i64 valueOf(Syntax& sy, Schema& sc, i64 s) {
+        SNode node = sc.nodes[s];
+        if (node.state == 2) {
+            return node.val;
+        }
+        if (node.state == 1) {
+            sy.problemAt(node.line, node.column, "`${node.name}`'s value needs itself");
+            sc.nodes[s].state = 2;
+            return -1;
+        }
+        if (node.expr < 0) {
+            sy.problemAt(node.line, node.column, "`${node.name}` has no value to read");
+            return -1;
+        }
+        sc.nodes[s].state = 1;
+        i64 saved = scope;
+        scope = node.parent < 0 ? 0 : node.parent;
+        i64 v = eval(sy, sc, node.expr, s);
+        scope = saved;
+        sc.nodes[s].state = 2;
+        sc.nodes[s].val = v;
+        return v;
+    }
+
+    // A value as a compiled template writes it, for a setting of the given dims.
+    mut i64 fromText(Schema& sc, i64 s, i64 dims, string text, u32 line, u32 column) {
+        if (dims > 0) {
+            i64 at = vals.len;
+            vals +> new Node(Kind.ARRAY, 0, (u16) min((i64) column, 65535), 1, 0, line, "");
+            i64 k = 0;
+            while (k < text.len) {
+                i64 end = Text.itemEnd(text, k);
+                string item = text[k:end];
+                if (dims > 1 && item.len >= 2) {
+                    item = item[1:item.len - 1];
+                }
+                fromText(sc, s, dims - 1, item, line, column);
+                vals[at].count += 1;
+                k = end + 1;
+            }
+            vals[at].size = (u32) (vals.len - at);
+            return at;
+        }
+        SNode n = sc.nodes[s];
+        u8 letter = n.letter == 'e' ? sc.enums[n.enumId].letter : n.letter;
+        if (letter == 'z') {
+            return leaf(Kind.BOOL, text == "1" ? "true" : "false", line, column);
+        }
+        if (letter == 't') {
+            i64 at = vstrings.len;
+            @_ = Text.unquote(text, vstrings);
+            return leaf(Kind.STRING, vstrings[at:vstrings.len], line, column);
+        }
+        return leaf(letter == 'f' || letter == 'd' ? Kind.FLOAT : Kind.INT, text, line, column);
+    }
+
+    mut i64 array(Syntax& sy, Schema& sc, i64 n, i64 schema) {
+        ANode a = sy.nodes[n];
+        i64 mark = stack.len;
+        i64 c = a.first;
+        while (c >= 0) {
+            i64 v = sy.nodes[c].kind == AK.BLOCK ? block(sy, sc, c, schema, false) : eval(sy, sc, c, schema);
+            if (v < 0) {
+                stack.truncate(mark);
+                return -1;
+            }
+            stack +> v;
+            c = sy.nodes[c].next;
+        }
+        i64 at = vals.len;
+        vals +> new Node(Kind.ARRAY, 0, (u16) min((i64) a.column, 65535), 1, (u32) (stack.len - mark), a.line, "");
+        for (i64 k = mark; k < stack.len; k++) {
+            copy(stack[k]);
+        }
+        vals[at].size = (u32) (vals.len - at);
+        stack.truncate(mark);
+        return at;
+    }
+
+    // Appends a copy of the subtree at v.
+    mut void copy(i64 v) {
+        i64 n = (i64) vals[v].size;
+        for (i64 i = 0; i < n; i++) {
+            vals +> vals[v + i];
+        }
+    }
+
+    // A block's assignments, as an object value; schema is the object they set, or -1.
+    mut i64 block(Syntax& sy, Schema& sc, i64 n, i64 schema, bool atEntries) {
+        ANode a = sy.nodes[n];
+        i64 r = vnodes.len;
+        vnodes +> new VNode("", a.line, a.column);
+        i64 c = a.first;
+        while (c >= 0) {
+            if (sy.nodes[c].kind != AK.ASSIGN) {
+                return bad(sy, sy.nodes[c], "a value's block holds only assignments");
+            }
+            assign(sy, sc, r, schema, atEntries, c);
+            c = sy.nodes[c].next;
+        }
+        if (sy.problems.len > 0) {
+            return -1;
+        }
+        return serialize(r);
+    }
+
+    // One assignment, into the object v, whose settings are schema's children (-1 for none
+    // known); atEntries when schema's children are entries, named by quoted keys.
+    mut void assign(Syntax& sy, Schema& sc, i64 v0, i64 schema, bool atEntries0, i64 stmt) {
+        i64 p = sy.nodes[stmt].first;
+        i64 value = sy.nodes[p].next;
+        i64 v = v0;
+        i64 s = schema;
+        bool atEntries = atEntries0;
+        string last = "";
+        i64 seg = sy.nodes[p].first;
+        while (seg >= 0) {
+            ANode g = sy.nodes[seg];
+            string key = g.text;
+            if (g.kind == AK.SEG_NAME) {
+                if (atEntries) {
+                    sy.problemAt(g.line, g.column, "`${last}` holds entries, named with quoted keys: `${last}.\"${g.text}\"` (CONFIG.md §4.8)");
+                    return;
+                }
+                if (s >= 0) {
+                    i64 ch = sc.child(s, g.text);
+                    if (ch < 0 || sc.nodes[ch].local) {
+                        sy.problemAt(g.line, g.column, "`${g.text}` isn't a setting of the template");
+                        return;
+                    }
+                    if (sc.nodes[ch].pub) {
+                        sy.problemAt(g.line, g.column, "`${g.text}` can only be read, not set");
+                        return;
+                    }
+                    s = ch;
+                    atEntries = sc.nodes[ch].entries;
+                }
+            } else if (g.kind == AK.SEG_KEY) {
+                if (!atEntries) {
+                    sy.problemAt(g.line, g.column, "a quoted key names an entry, and `${last}` has fields, written without quotes (CONFIG.md §4.8)");
+                    return;
+                }
+                i64 at = vstrings.len;
+                u8 e = @Text.unquote(g.text, vstrings);
+                if (e != 0) {
+                    sy.problemAt(g.line, g.column, "this key has an escape Zinkite doesn't");
+                    return;
+                }
+                key = vstrings[at:vstrings.len];
+                atEntries = false;
+            } else {
+                sy.problemAt(g.line, g.column, "an assignment sets one setting: `.[...]` and `.*` belong in a template's declarations");
+                return;
+            }
+            v = child(sy, v, key, g);
+            if (v < 0) {
+                return;
+            }
+            last = key;
+            seg = g.next;
+        }
+        ANode val = sy.nodes[value];
+        if (val.kind == AK.BLOCK) {
+            if (vnodes[v].leaf) {
+                sy.problemAt(val.line, val.column, "`${last}` is set twice");
+                return;
+            }
+            i64 c = val.first;
+            while (c >= 0) {
+                if (sy.nodes[c].kind != AK.ASSIGN) {
+                    sy.problemAt(sy.nodes[c].line, sy.nodes[c].column, "a config only assigns: settings are declared in the template");
+                    return;
+                }
+                assign(sy, sc, v, s, atEntries, c);
+                c = sy.nodes[c].next;
+            }
+            return;
+        }
+        if (vnodes[v].leaf || vnodes[v].first >= 0) {
+            sy.problemAt(val.line, val.column, "`${last}` is set twice");
+            return;
+        }
+        i64 x = eval(sy, sc, value, s);
+        if (x < 0) {
+            return;
+        }
+        vnodes[v].leaf = true;
+        vnodes[v].val = x;
+    }
+
+    // v's child for key, made if it isn't there; -1, with a problem, if v is a value.
+    mut i64 child(Syntax& sy, i64 v, string key, ANode at) {
+        if (vnodes[v].leaf) {
+            sy.problemAt(at.line, at.column, "`${vnodes[v].key}` is set to a value, so it has no `${key}`");
+            return -1;
+        }
+        i64 c = vnodes[v].first;
+        while (c >= 0) {
+            if (vnodes[c].key == key) {
+                return c;
+            }
+            c = vnodes[c].next;
+        }
+        i64 n = vnodes.len;
+        vnodes +> new VNode(key, at.line, at.column);
+        if (vnodes[v].first < 0) {
+            vnodes[v].first = n;
+        } else {
+            vnodes[vnodes[v].last].next = n;
+        }
+        vnodes[v].last = n;
+        return n;
+    }
+
+    // The object r as zink.data nodes: an OBJECT, its keys and their values.
+    mut i64 serialize(i64 r) {
+        i64 at = vals.len;
+        vals +> new Node(Kind.OBJECT, 0, (u16) min((i64) vnodes[r].column, 65535), 1, 0, vnodes[r].line, "");
+        i64 c = vnodes[r].first;
+        while (c >= 0) {
+            vals[at].count += 1;
+            vals +> new Node(Kind.KEY, 0, (u16) min((i64) vnodes[c].column, 65535), 1, 0, vnodes[c].line, vnodes[c].key);
+            if (vnodes[c].leaf) {
+                copy(vnodes[c].val);
+            } else {
+                serialize(c);
+            }
+            c = vnodes[c].next;
+        }
+        vals[at].size = (u32) (vals.len - at);
+        return at;
+    }
+
+    mut i64 unary(Syntax& sy, Schema& sc, i64 n) {
+        ANode a = sy.nodes[n];
+        i64 x = eval(sy, sc, a.first, -1);
+        if (x < 0) {
+            return -1;
+        }
+        Node v = vals[x];
+        if (a.text == "!") {
+            if (v.kind != Kind.BOOL) {
+                return bad(sy, a, "`!` needs a bool");
+            }
+            return leaf(Kind.BOOL, v.text == "true" ? "false" : "true", a.line, a.column);
+        }
+        if (v.kind != Kind.INT && v.kind != Kind.FLOAT) {
+            return bad(sy, a, "`-` needs a number");
+        }
+        i64 at = vstrings.len;
+        if (v.text.len > 0 && v.text[0] == '-') {
+            vstrings.append(v.text[1:v.text.len]);
+        } else {
+            vstrings +> '-';
+            vstrings.append(v.text);
+        }
+        return leaf(v.kind, vstrings[at:vstrings.len], a.line, a.column);
+    }
+
+    mut i64 binary(Syntax& sy, Schema& sc, i64 n) {
+        ANode a = sy.nodes[n];
+        string op = a.text;
+        i64 l = eval(sy, sc, a.first, -1);
+        if (l < 0) {
+            return -1;
+        }
+        if (op == "&&" || op == "||") {
+            if (vals[l].kind != Kind.BOOL) {
+                return bad(sy, a, "`${op}` needs bools");
+            }
+            bool lv = vals[l].text == "true";
+            if ((op == "&&" && !lv) || (op == "||" && lv)) {
+                return l;
+            }
+            i64 r0 = eval(sy, sc, sy.nodes[a.first].next, -1);
+            if (r0 < 0) {
+                return -1;
+            }
+            if (vals[r0].kind != Kind.BOOL) {
+                return bad(sy, a, "`${op}` needs bools");
+            }
+            return r0;
+        }
+        i64 r = eval(sy, sc, sy.nodes[a.first].next, -1);
+        if (r < 0) {
+            return -1;
+        }
+        Node x = vals[l];
+        Node y = vals[r];
+        bool nums = (x.kind == Kind.INT || x.kind == Kind.FLOAT) && (y.kind == Kind.INT || y.kind == Kind.FLOAT);
+        bool ints = x.kind == Kind.INT && y.kind == Kind.INT;
+        if (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=") {
+            i64 cmp = 0;
+            if (nums) {
+                if (ints) {
+                    i128 p @e1 = i128.parse(x.text);
+                    i128 q @e2 = i128.parse(y.text);
+                    if (e1 != 0 || e2 != 0) {
+                        return bad(sy, a, "these numbers are too large to compare");
+                    }
+                    cmp = p < q ? -1 : p > q ? 1 : 0;
+                } else {
+                    f64 p @e1 = f64.parse(x.text);
+                    f64 q @e2 = f64.parse(y.text);
+                    cmp = p < q ? -1 : p > q ? 1 : 0;
+                }
+            } else if (x.kind == Kind.STRING && y.kind == Kind.STRING) {
+                cmp = (i64) x.text.compareTo(y.text);
+            } else if (x.kind == Kind.BOOL && y.kind == Kind.BOOL && (op == "==" || op == "!=")) {
+                cmp = x.text == y.text ? 0 : 1;
+            } else {
+                return bad(sy, a, "`${op}` compares two numbers, two strings or two bools");
+            }
+            bool res = op == "==" ? cmp == 0 : op == "!=" ? cmp != 0 : op == "<" ? cmp < 0 : op == "<=" ? cmp <= 0 : op == ">" ? cmp > 0 : cmp >= 0;
+            return leaf(Kind.BOOL, res ? "true" : "false", a.line, a.column);
+        }
+        if (x.kind == Kind.STRING || y.kind == Kind.STRING) {
+            return bad(sy, a, "there's no `${op}` on strings; join them with interpolation: \"\${a}\${b}\"");
+        }
+        if (!nums) {
+            return bad(sy, a, "`${op}` needs numbers");
+        }
+        i64 at = vstrings.len;
+        if (ints) {
+            i128 p @e1 = i128.parse(x.text);
+            i128 q @e2 = i128.parse(y.text);
+            if (e1 != 0 || e2 != 0) {
+                return bad(sy, a, "these numbers are too large for arithmetic");
+            }
+            if ((op == "/" || op == "%") && q == 0) {
+                return bad(sy, a, "this divides by zero");
+            }
+            i128 res = 0;
+            u8 ov = 0;
+            if (op == "+") {
+                i128 t @o = p +# q;
+                res = t;
+                ov = o;
+            } else if (op == "-") {
+                i128 t @o = p -# q;
+                res = t;
+                ov = o;
+            } else if (op == "*") {
+                i128 t @o = p *# q;
+                res = t;
+                ov = o;
+            } else if (op == "/") {
+                res = p / q;
+            } else {
+                res = p % q;
+            }
+            if (ov != 0) {
+                return bad(sy, a, "this is beyond i128, too large for any setting");
+            }
+            vstrings.append("${res}");
+            return leaf(Kind.INT, vstrings[at:vstrings.len], a.line, a.column);
+        }
+        if (op == "%") {
+            return bad(sy, a, "`%` needs integers");
+        }
+        f64 p @e1 = f64.parse(x.text);
+        f64 q @e2 = f64.parse(y.text);
+        f64 res = op == "+" ? p + q : op == "-" ? p - q : op == "*" ? p * q : p / q;
+        vstrings.append("${res}");
+        return leaf(Kind.FLOAT, vstrings[at:vstrings.len], a.line, a.column);
+    }
+}
