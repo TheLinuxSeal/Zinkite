@@ -1,0 +1,120 @@
+package zink.config;
+
+// Values as a compiled template writes them (CONFIG.md §7.3): numbers in decimal, a bool as
+// 1 or 0, strings quoted with Zinkite's escapes, lists separated by commas, inner arrays in
+// brackets.
+class Text {
+    // Where the item of a list that starts at `from` ends: the next comma outside quotes and
+    // brackets, or the end.
+    static i64 itemEnd(string list, i64 from) {
+        i64 i = from;
+        i64 depth = 0;
+        bool quoted = false;
+        while (i < list.len) {
+            u8 c = list[i];
+            if (quoted) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '"') {
+                    quoted = false;
+                }
+            } else if (c == '"') {
+                quoted = true;
+            } else if (c == '[') {
+                depth++;
+            } else if (c == ']') {
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                return i;
+            }
+            i++;
+        }
+        return list.len;
+    }
+
+    // Where a quoted string that starts at `from` ends, after its closing quote; -1 if it
+    // doesn't close.
+    static i64 quotedEnd(string text, i64 from) {
+        if (from >= text.len || text[from] != '"') {
+            return -1;
+        }
+        i64 i = from + 1;
+        while (i < text.len) {
+            if (text[i] == '\\') {
+                i += 2;
+                continue;
+            }
+            if (text[i] == '"') {
+                return i + 1;
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    // A quoted string's text, its escapes decoded, appended to out. INVALID if it isn't one
+    // quoted string, or has an escape Zinkite doesn't.
+    static void unquote(string q, u8[..>]& out) {
+        if (quotedEnd(q, 0) != q.len) {
+            return #status.INVALID;
+        }
+        i64 i = 1;
+        i64 end = q.len - 1;
+        while (i < end) {
+            u8 c = q[i];
+            if (c != '\\') {
+                out +> c;
+                i++;
+                continue;
+            }
+            u8 e = q[i + 1];
+            i += 2;
+            if (e == 'n') {
+                out +> 10;
+            } else if (e == 't') {
+                out +> 9;
+            } else if (e == 'r') {
+                out +> 13;
+            } else if (e == '0') {
+                out +> 0;
+            } else if (e == '\\' || e == '"' || e == '\'' || e == '$') {
+                out +> e;
+            } else if (e == 'u' && i < end && q[i] == '{') {
+                i64 j = i + 1;
+                while (j < end && q[j] != '}') {
+                    j++;
+                }
+                u32 cp @bad = u32.parse(q[i + 1:j], 16);
+                if (bad != 0 || j >= end || j == i + 1 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+                    return #status.INVALID;
+                }
+                out.append(cp.utf8());
+                i = j + 1;
+            } else {
+                return #status.INVALID;
+            }
+        }
+    }
+
+    // text, quoted, with what must be escaped escaped, appended to out.
+    static void quote(string text, u8[..>]& out) {
+        out +> '"';
+        for (u8 c : text) {
+            if (c == '"' || c == '\\' || c == '$') {
+                out +> '\\';
+                out +> c;
+            } else if (c == 10) {
+                out.append("\\n");
+            } else if (c == 13) {
+                out.append("\\r");
+            } else if (c == 9) {
+                out.append("\\t");
+            } else if (c == 0) {
+                out.append("\\0");
+            } else {
+                out +> c;
+            }
+        }
+        out +> '"';
+    }
+}

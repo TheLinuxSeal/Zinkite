@@ -1,0 +1,398 @@
+package zink.config;
+
+// What a node of a template's settings is (CONFIG.md §7.3).
+enum SKind {
+    SETTING,            // a value, or an array or entries of values
+    OBJECT,             // an object, an array of objects (dims > 0) or entries of them
+    ENTRY_DEFAULT,      // a default entry of a `.*` object: its key, then its values
+    ELEMENT_DEFAULT,    // a default element of an array of objects
+    FIELD_DEFAULT       // inside those, `name=value`, or `name>` for an object field
+}
+
+// One node of a template's settings, with its groups expanded and the objects it enters
+// again merged, so an object's fields are its children, in the template's order.
+class SNode {
+    SKind kind;
+    u8 letter;          // the type letter; 0 for an untyped item inside a default
+    i64 enumId;         // after `e`, which enum
+    i64 dims;           // how many `#`
+    bool pub;           // `$`: configs read it; it isn't in the data
+    bool entries;       // `%`
+    string name;        // its name; for an entry default, its key as written, quoted
+    bool hasValue;
+    string value;       // its default as written after `=`
+    i64 first;          // its first child, or -1
+    i64 last;
+    i64 next;           // its next sibling, or -1
+
+    new(SKind kind, u8 letter, string name) {
+        this.kind = kind;
+        this.letter = letter;
+        this.enumId = -1;
+        this.dims = 0;
+        this.pub = false;
+        this.entries = false;
+        this.name = name;
+        this.hasValue = false;
+        this.value = "";
+        this.first = -1;
+        this.last = -1;
+        this.next = -1;
+    }
+}
+
+// An enum's definition: its values are enumValues[start:start + count].
+class EnumDef {
+    string name;
+    u8 letter;
+    i64 start;
+    i64 count;
+}
+
+// A function a config may call, or one such a function calls: its declaration after the
+// name, as source (CONFIG.md §7.3).
+class FuncDef {
+    string name;
+    bool pub;
+    string source;
+}
+
+// A compiled template, read (CONFIG.md §7.3). Node 0 is the top level.
+root Schema {
+    SNode[..>] nodes;
+    EnumDef[..>] enums;
+    string[..>] enumValues;     // the values as written, quoted for a string enum
+    FuncDef[..>] funcs;
+    i64[..~] work;              // the objects each open level fills, level after level
+    i64[..~] marks;             // where each level's objects start in work
+    u8[..~] modes;              // each level's mode, below
+
+    // Reads the compiled template after its hash. INVALID if it is malformed.
+    mut void load(string body) {
+        nodes.clear();
+        enums.clear();
+        enumValues.clear();
+        funcs.clear();
+        work.clear();
+        marks.clear();
+        modes.clear();
+        nodes +> new SNode(SKind.OBJECT, 'o', "");
+        marks +> 0;
+        work +> 0;
+        modes +> 0;
+        if (body.len == 0) {
+            return;
+        }
+        i64 i = 0;
+        while (true) {
+            i64 start = i;
+            bool quoted = false;
+            while (i < body.len) {
+                u8 c = body[i];
+                if (quoted) {
+                    if (c == '\\') {
+                        i++;
+                    } else if (c == '"') {
+                        quoted = false;
+                    }
+                } else if (c == '"') {
+                    quoted = true;
+                } else if (c == ';' || c == '<' || c == '>') {
+                    break;
+                }
+                i++;
+            }
+            if (quoted || i > body.len) {
+                return #status.INVALID;
+            }
+            u8 term = i < body.len ? body[i] : 0;
+            u8 st = @item(body[start:i], term);
+            if (st != 0) {
+                return #st;
+            }
+            if (term == 0) {
+                return;
+            }
+            i++;
+            if (i == body.len) {
+                return #status.INVALID;     // a string never ends in a terminator
+            }
+        }
+    }
+
+    // The modes of a level.
+    static final u8 PLAIN = 0;      // typed items
+    static final u8 ARRAY = 1;      // an array of objects' fields: `>` alone starts a default element
+    static final u8 ENTRIES = 2;    // a `.*` object's fields: `"key">` starts a default entry
+    static final u8 DEFAULT = 3;    // inside a default: untyped `name=value` items
+
+    private mut void item(string text, u8 term) {
+        i64 level = marks.len - 1;
+        u8 mode = modes[level];
+        i64 from = marks[level];
+        i64 to = work.len;
+        if (text.len == 0) {
+            if (term == '<') {
+                return ## up();
+            }
+            if (term == '>' && mode == ARRAY) {
+                for (i64 k = from; k < to; k++) {
+                    work +> add(work[k], new SNode(SKind.ELEMENT_DEFAULT, 0, ""));
+                }
+                enter(from, to, DEFAULT);
+                return;
+            }
+            return #status.INVALID;
+        }
+        if (mode == DEFAULT) {
+            return ## untyped(text, term, from, to);
+        }
+        if (text[0] == '"') {
+            if (term != '>' || mode != ENTRIES || text.len < 2 || text[text.len - 1] != '"') {
+                return #status.INVALID;
+            }
+            for (i64 k = from; k < to; k++) {
+                work +> add(work[k], new SNode(SKind.ENTRY_DEFAULT, 0, text));
+            }
+            enter(from, to, DEFAULT);
+            return;
+        }
+        u8 letter = text[0];
+        if (!"bBsSiIlLxXfdztoem".contains(letter)) {
+            return #status.INVALID;
+        }
+        i64 j = 1;
+        i64 enumId = -1;
+        if (letter == 'e') {
+            i64 d = j;
+            while (j < text.len && text[j].isDigit()) {
+                j++;
+            }
+            i64 n @bad = i64.parse(text[d:j]);
+            if (bad != 0 || n >= enums.len) {
+                return #status.INVALID;
+            }
+            enumId = n;
+        }
+        // Flags, in their order: `$`, then `%` or `|`, then any `#`.
+        bool pub = false;
+        bool entries = false;
+        bool isEnum = false;
+        i64 dims = 0;
+        if (j < text.len && text[j] == '$') {
+            pub = true;
+            j++;
+        }
+        if (j < text.len && text[j] == '%') {
+            entries = true;
+            j++;
+        } else if (j < text.len && text[j] == '|') {
+            isEnum = true;
+            j++;
+        }
+        while (j < text.len && text[j] == '#') {
+            dims++;
+            j++;
+        }
+        i64 n0 = j;
+        while (j < text.len && text[j] != '=') {
+            j++;
+        }
+        string name = text[n0:j];
+        bool hasValue = j < text.len;
+        string value = hasValue ? text[j + 1:text.len] : "";
+        if (!validName(name, letter == 'o' && term == '>')) {
+            return #status.INVALID;
+        }
+        if (letter == 'm') {
+            if (term == '>' || !hasValue || isEnum || entries || dims > 0) {
+                return #status.INVALID;
+            }
+            funcs +> new FuncDef(name, pub, value);
+            return ## after(term);
+        }
+        if (isEnum) {
+            if (term == '>' || !hasValue || letter == 'o' || letter == 'e' || letter == 'z' || dims > 0 || pub) {
+                return #status.INVALID;
+            }
+            i64 start = enumValues.len;
+            i64 k = 0;
+            while (k < value.len) {
+                i64 end = Text.itemEnd(value, k);
+                enumValues +> value[k:end];
+                k = end + 1;
+            }
+            if (enumValues.len == start) {
+                return #status.INVALID;
+            }
+            enums +> new EnumDef(name, letter, start, enumValues.len - start);
+            return ## after(term);
+        }
+        if (letter == 'o') {
+            if (term != '>' || hasValue) {
+                return #status.INVALID;
+            }
+            // One object per name, under each object this level fills; one entered again
+            // is the one already there.
+            i64 n = 0;
+            while (n < name.len) {
+                i64 e = n;
+                while (e < name.len && name[e] != ',') {
+                    e++;
+                }
+                string one = name[n:e];
+                for (i64 k = from; k < to; k++) {
+                    i64 found = child(work[k], one);
+                    if (found >= 0) {
+                        SNode f = nodes[found];
+                        if (f.kind != SKind.OBJECT || f.dims != dims || f.entries != entries || f.pub != pub) {
+                            return #status.INVALID;
+                        }
+                        work +> found;
+                    } else {
+                        SNode o = new SNode(SKind.OBJECT, 'o', one);
+                        o.dims = dims;
+                        o.entries = entries;
+                        o.pub = pub;
+                        work +> add(work[k], o);
+                    }
+                }
+                n = e + 1;
+            }
+            u8 m = dims > 0 ? ARRAY : entries ? ENTRIES : PLAIN;
+            enter(from, to, m);
+            return;
+        }
+        if (term == '>') {
+            return #status.INVALID;
+        }
+        for (i64 k = from; k < to; k++) {
+            if (child(work[k], name) >= 0) {
+                return #status.INVALID;
+            }
+            SNode s = new SNode(SKind.SETTING, letter, name);
+            s.enumId = enumId;
+            s.dims = dims;
+            s.pub = pub;
+            s.entries = entries;
+            s.hasValue = hasValue;
+            s.value = value;
+            add(work[k], s);
+        }
+        return ## after(term);
+    }
+
+    // `name=value`, or `name>` for an object field, inside a default entry or element.
+    private mut void untyped(string text, u8 term, i64 from, i64 to) {
+        i64 j = 0;
+        while (j < text.len && text[j] != '=') {
+            j++;
+        }
+        string name = text[0:j];
+        if (!validName(name, false)) {
+            return #status.INVALID;
+        }
+        if (term == '>') {
+            if (j < text.len) {
+                return #status.INVALID;
+            }
+            for (i64 k = from; k < to; k++) {
+                work +> add(work[k], new SNode(SKind.FIELD_DEFAULT, 0, name));
+            }
+            enter(from, to, DEFAULT);
+            return;
+        }
+        if (j == text.len) {
+            return #status.INVALID;
+        }
+        for (i64 k = from; k < to; k++) {
+            SNode s = new SNode(SKind.FIELD_DEFAULT, 0, name);
+            s.hasValue = true;
+            s.value = text[j + 1:text.len];
+            add(work[k], s);
+        }
+        return ## after(term);
+    }
+
+    // After an item ended by term: up a level for `<`.
+    private mut void after(u8 term) {
+        if (term == '<') {
+            return ## up();
+        }
+    }
+
+    // The objects just added to work, after the level's from..to, become the next level.
+    private mut void enter(i64 from, i64 to, u8 mode) {
+        marks +> to;
+        modes +> mode;
+    }
+
+    private mut void up() {
+        if (marks.len <= 1) {
+            return #status.INVALID;
+        }
+        i64 m = marks.pop();
+        _ = modes.pop();
+        work.truncate(m);
+    }
+
+    // Appends s as the last child of parent; its index.
+    private mut i64 add(i64 parent, SNode s) {
+        i64 at = nodes.len;
+        nodes +> s;
+        if (nodes[parent].first < 0) {
+            nodes[parent].first = at;
+        } else {
+            nodes[nodes[parent].last].next = at;
+        }
+        nodes[parent].last = at;
+        return at;
+    }
+
+    // parent's typed child called name, or -1.
+    i64 child(i64 parent, string name) {
+        i64 c = nodes[parent].first;
+        while (c >= 0) {
+            if (nodes[c].name == name && (nodes[c].kind == SKind.SETTING || nodes[c].kind == SKind.OBJECT)) {
+                return c;
+            }
+            c = nodes[c].next;
+        }
+        return -1;
+    }
+
+    // parent's untyped child called name, inside a default, or -1.
+    i64 defaultField(i64 parent, string name) {
+        if (parent < 0) {
+            return -1;
+        }
+        i64 c = nodes[parent].first;
+        while (c >= 0) {
+            if (nodes[c].kind == SKind.FIELD_DEFAULT && nodes[c].name == name) {
+                return c;
+            }
+            c = nodes[c].next;
+        }
+        return -1;
+    }
+
+    // A name: a letter or `_`, then letters, digits and `_`; with commas between names for
+    // a group of objects.
+    private static bool validName(string name, bool group) {
+        if (name.len == 0) {
+            return false;
+        }
+        bool start = true;
+        for (u8 c : name) {
+            if (c == ',' && group && !start) {
+                start = true;
+                continue;
+            }
+            if (!(c.isAlpha() || c == '_' || (!start && c.isDigit()))) {
+                return false;
+            }
+            start = false;
+        }
+        return !start;
+    }
+}

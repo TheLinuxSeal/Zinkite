@@ -1,0 +1,88 @@
+package zink.config;
+
+import zink.data.*;
+import zink.encoding.*;
+import zink.hash.*;
+
+// The config language's compiled data (CONFIG.md §7). A compiled template starts with 16
+// characters of base64, the first 96 bits of the SHA-256 of the rest; compiled data starts
+// with a 16-byte header, "ZCD", the format's version, 1, and those 96 bits, so that data
+// compiled for one template is never read through another.
+public class config {
+    // Compiled data into a tree, through the compiled template the program holds (CONFIG.md
+    // §7.2, §7.4). OUT_OF_DATE for data compiled for another template, or by another
+    // version of the format; INVALID for a malformed template or malformed data. Either way
+    // the value is absent, and the tree may hold the nodes read before the failure.
+    public static Value read(string compiledTemplate, string data, Node[..>]& tree, u8[..>]& strings) {
+        Value none = new Value(tree, -1);
+        if (compiledTemplate.len < 16) {
+            return #status.INVALID none;
+        }
+        u8[..>] hash = [];
+        u8 bad = @base64.decode(compiledTemplate[0:16], hash);
+        if (bad != 0 || hash.len != 12) {
+            return #status.INVALID none;
+        }
+        if (data.len < 16 || data[0] != 'Z' || data[1] != 'C' || data[2] != 'D') {
+            return #status.INVALID none;
+        }
+        if (data[3] != 1) {
+            return #status.OUT_OF_DATE none;
+        }
+        for (i64 i = 0; i < 12; i++) {
+            if (data[4 + i] != hash[i]) {
+                return #status.OUT_OF_DATE none;
+            }
+        }
+        Schema sc = new Schema();
+        u8 st = @sc.load(compiledTemplate[16:compiledTemplate.len]);
+        if (st != 0) {
+            return #status.INVALID none;
+        }
+        BitReader br = new BitReader(data, 128);
+        i64 root = tree.len;
+        Decoder.object(sc, 0, br, tree, strings);
+        if (br.bad || !br.atEnd()) {
+            return #status.INVALID none;
+        }
+        return new Value(tree, root);
+    }
+
+    // A tree's values into compiled data, against a compiled template, header included:
+    // what compiling a config does once it is evaluated, and a way to compile any tree that
+    // fits the template, read from JSON for one (CONFIG.md §7.2). A setting the tree doesn't
+    // give takes the template's default. INVALID, with every error appended to errors, one a
+    // line, and nothing appended to data, for a value that doesn't fit its setting, a
+    // required setting not given, a key the template doesn't have, or a compiled template
+    // that is malformed or damaged.
+    public static void encode(string compiledTemplate, Value v, u8[..>]& data, u8[..>]& errors) {
+        if (compiledTemplate.len < 16) {
+            errors.append("the compiled template is too short to be one\n");
+            return #status.INVALID;
+        }
+        string body = compiledTemplate[16:compiledTemplate.len];
+        u8[.32] h = hash.sha2_256(body);
+        u8[.] want = base64.encode(h[0:12]);
+        if (want != compiledTemplate[0:16]) {
+            errors.append("the compiled template is damaged: its first 16 characters aren't the hash of the rest\n");
+            return #status.INVALID;
+        }
+        Schema sc = new Schema();
+        u8 st = @sc.load(body);
+        if (st != 0) {
+            errors.append("the compiled template is malformed\n");
+            return #status.INVALID;
+        }
+        Out o = new Out();
+        o.data.append("ZCD");
+        o.data +> 1;
+        o.data.append(h[0:12]);
+        Encoder.object(sc, 0, v, -1, o);
+        o.bw.finish(o.data);
+        if (o.errors.len > 0) {
+            errors.append(o.errors);
+            return #status.INVALID;
+        }
+        data.append(o.data);
+    }
+}

@@ -1682,6 +1682,12 @@ static ZR_UNUSED int zr_prime_factors(zr_u128 n, zr_u128 *f) {
     return k;
 }
 
+/* A float's bits and back, for zink.config's compiled data (CONFIG.md §7.4). */
+static ZR_UNUSED uint64_t zr_f64_bits(double x) { uint64_t u; memcpy(&u, &x, 8); return u; }
+static ZR_UNUSED double zr_f64_of_bits(uint64_t u) { double x; memcpy(&x, &u, 8); return x; }
+static ZR_UNUSED uint32_t zr_f32_bits(float x) { uint32_t u; memcpy(&u, &x, 4); return u; }
+static ZR_UNUSED float zr_f32_of_bits(uint32_t u) { float x; memcpy(&x, &u, 4); return x; }
+
 /* compareNatural (STDLIB §3.3): runs of ASCII digits compare by value, everything else
  * byte by byte, as `ls -v` does; equal numbers written differently fall back to bytes. */
 static ZR_UNUSED int32_t zr_cmp_natural(zr_slice a, zr_slice b) {

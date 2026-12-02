@@ -92,6 +92,12 @@ lib! {
     "zink.json", "zink/json/JsonReader.zn";
     "zink.json", "zink/json/JsonParser.zn";
     "zink.json", "zink/json/JsonWriter.zn";
+    "zink.config", "zink/config/config.zn";
+    "zink.config", "zink/config/Schema.zn";
+    "zink.config", "zink/config/Bits.zn";
+    "zink.config", "zink/config/Text.zn";
+    "zink.config", "zink/config/Decoder.zn";
+    "zink.config", "zink/config/Encoder.zn";
     "zink.csv", "zink/csv/CsvReader.zn";
     "zink.csv", "zink/csv/CsvWriter.zn";
 }

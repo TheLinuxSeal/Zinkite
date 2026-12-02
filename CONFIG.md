@@ -2,6 +2,7 @@
 
 > Companion to `DESIGN.md`. A configuration language in Zinkite's syntax: a **template** declares the settings, their types and defaults, and helper functions; a **config** fills it in. Evaluating the two gives plain data.
 > **Updated:** 2026-12-01. First version, from the sketch of 2026-11-30 and the decisions that followed it; enums added the same day. The language has no name yet (§9).
+> **Built:** `config.read` and `config.encode` (§7.2), which read compiled templates and write and read compiled data. Compiling templates and configs from their source comes next.
 
 **Status labels**, as in `DESIGN.md`:
 - **Decided**: settled, in the sketch or in the discussion after it.
@@ -212,6 +213,7 @@ env."PATH" = "/usr/bin";
 - **Only entries are quoted, and entries are always quoted.** `profiles.max` without quotes names a field the template declared, and is an error under `.*`, which declares none; `"max"` under `.[small, medium, max]` is an error too, since those are fields. So a misspelled field can't become an entry, and a reader can tell which names the config chose.
 - **An entry is created by the first assignment that names it**, a block or a path into it. The rules of §5.2 hold: an entry's field is set at most once, and an entry missing a required field is an error that names the entry.
 - **A template can give entries too**, with quoted keys, and a config merges into them as into any object: a template's `profiles."default" = { render_distance = 8; }` is there whether or not the config mentions it. Removing one is open (§9).
+- **A `.*` the config doesn't mention has the template's entries, or none** (Proposed): it is never required.
 - **One object has either fields or `.*`**, not both: `obj profiles.[small]` beside `obj profiles.*` is an error.
 - **In the result, entries keep their order**: the template's first, then the config's, as they first appear. In the `zink.data` tree, an object with `.*` is an object whose keys are the entries' names, as a JSON object is.
 
@@ -317,7 +319,15 @@ void config.compile(string configPath, string compiledTemplate, u8[..>]& data, u
 // the header names another template, so the config needs compiling again; INVALID when the data
 // is malformed (§7.4).
 Value config.read(string compiledTemplate, string data, Node[..>]& tree, u8[..>]& strings)
+
+// A tree's values into compiled data, against a compiled template: what compile does once a
+// config is evaluated, and a way to compile any tree that fits the template, such as one read
+// from JSON. A setting the tree doesn't give takes the template's default. INVALID, with every
+// error appended to errors, one a line, naming the setting by its path.
+void config.encode(string compiledTemplate, Value v, u8[..>]& data, u8[..>]& errors)
 ```
+
+- **Built** (2026-12-01): `read` and `encode`, in Zinkite in `compiler/lib/zink/config/`. Their bytes are checked against an encoder written separately from §7.4, and `read` against corrupted and cut data. `compileTemplate` and `compile` come next, then the command.
 
 - **The programmer pastes the compiled template in** (Decided). `zink config template game.zt` prints it, and it goes in the program's source as a constant, which both calls take:
   ```
@@ -481,7 +491,7 @@ o%profiles>Brender_distance;Bgraphics_level=0;"default">render_distance=8<<o#ser
 ### 7.4 The compiled data (Decided: raw bits, read through the compiled template, and the lengths; the rest Proposed)
 Compiling a config gives a second file: its values as raw bits, with no names, types or separators. The compiled template says what each value is, so a program decodes the data by walking its template, item by item.
 
-- **Values come in the compiled template's order.** A group repeats its items for each name in turn, as the group lists them: after `osmall,med,large>`, every item of `small`, then of `med`, then of `large`.
+- **Values come in the template's order, each object's fields together.** A group's objects come in the order it lists them, and an object entered again, as `<osmall>` does, has its later fields after its first ones: in §7.3's example, `small`'s `render_distance`, `graphics_level` and `name`, then `med`'s fields, then `large`'s. So a reader builds the tree as it reads, never moving a value it has read.
 - **Every setting is written, defaults included**, since after a config is merged every setting has a value. So no bit says whether a value is present. `public` values aren't written: they aren't in the result.
 - **Bits are packed with no padding**, each value least significant bit first, filling each byte from its lowest bit. A value that happens to start on a byte boundary is then its little-endian bytes. The last byte is padded with zero bits.
 
@@ -524,11 +534,11 @@ of the template in §7.3 compiles to 342 bits, 43 bytes:
 | Values | Bits |
 |---|---|
 | `mem_max_mb`, 2048 | 32 |
-| `render_distance` and `graphics_level` of `small`, `med` and `large`: 16, 0, 32, 0, 64, 0 | 6 × 32 = 192 |
-| `small.name`: the length 13, then `Profile Small` | 6 + 13 × 8 = 110 |
+| `small`: `render_distance` 16, `graphics_level` 0, then `name`, its length 13 and `Profile Small` | 32 + 32 + 6 + 13 × 8 = 174 |
+| `med` and `large`: 32 and 0, 64 and 0 | 4 × 32 = 128 |
 | `some_cfg_outside_of_profiles`, 5 | 8 |
 
-**A header** (Proposed) comes before the values: a few bytes that mark the file as compiled data, and the compiled template's 96-bit hash, the one its first 16 characters spell in base64 (§7.3). When a program's template changes, data compiled for the old one would decode as nonsense with no error. The hash shows it was compiled for another template, and the config is compiled again from its text. Which hash is open (§9).
+**A header** of 16 bytes comes before the values: `ZCD`, the format's version, 1, and the compiled template's 96-bit hash, the one its first 16 characters spell in base64 (§7.3). The values start at byte 16. Data of another version reads as `OUT_OF_DATE`, as data for another template does, since compiling the config again is the remedy for both. When a program's template changes, data compiled for the old one would decode as nonsense with no error. The hash shows it was compiled for another template, and the config is compiled again from its text. Which hash is open (§9).
 
 **When the data is decoded**:
 - **A reader rejects** a header for another template, data that ends before the template does, more than 7 bits left over at the end or padding that isn't zero, an enum position past the end of its list, and text that isn't valid UTF-8. It never checks a type or a range otherwise: the config compiler did, and every other pattern of bits is some value of its type.

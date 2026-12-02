@@ -1,0 +1,557 @@
+package zink.config;
+
+import zink.data.*;
+
+// What encoding writes: the data, the errors, and where it is, for the errors.
+root Out {
+    u8[..>] data;
+    u8[..>] errors;
+    u8[..~] path;           // the setting being written: `profiles."max".render_distance`
+    u8[..>] scratch;        // decoded keys and strings, kept while views of them are used
+    BitWriter bw;
+
+    new() {
+        bw = new BitWriter();
+    }
+
+    // An error about the setting at path.
+    mut void fail(string message) {
+        if (path.len == 0) {
+            errors.append("the config ");
+        } else {
+            errors.append("`${path}` ");
+        }
+        errors.append(message);
+        errors +> 10;
+    }
+
+    // Into a field, an entry or an element; what pop takes to come back out.
+    mut i64 field(string name) {
+        i64 mark = path.len;
+        if (path.len > 0) {
+            path +> '.';
+        }
+        path.append(name);
+        return mark;
+    }
+
+    mut i64 entry(string key) {
+        i64 mark = path.len;
+        path +> '.';
+        Text.quote(key, path);
+        return mark;
+    }
+
+    mut i64 element(i64 i) {
+        i64 mark = path.len;
+        path.append("[${i}]");
+        return mark;
+    }
+
+    mut void pop(i64 mark) {
+        path.truncate(mark);
+    }
+}
+
+// A tree's values into compiled data (CONFIG.md §7.4), against a template's settings: each
+// value from the tree, or else the default the template gives it, checked against its type.
+// Every error is reported, with the setting's path.
+class Encoder {
+    private static extern("zr_f64_bits") u64 f64Bits(f64 x);
+    private static extern("zr_f32_bits") u32 f32Bits(f32 x);
+
+    // An object's settings from v, an object or absent. dflt is a default entry, element or
+    // object field, whose values come before the template's own defaults, or -1.
+    static void object(Schema& sc, i64 obj, Value v, i64 dflt, Out& o) {
+        if (v.exists() && v.kind() != Kind.OBJECT) {
+            o.fail("is an object, and this is ${kindName(v.kind())}");
+            return;
+        }
+        if (v.exists()) {
+            for (Entry e : v.entries()) {
+                i64 c = sc.child(obj, e.key);
+                if (c < 0 || sc.nodes[c].pub) {
+                    i64 mark = o.field(e.key);
+                    o.fail(c < 0 ? "isn't a setting of the template" : "can only be read, not set");
+                    o.pop(mark);
+                }
+            }
+        }
+        i64 c = sc.nodes[obj].first;
+        while (c >= 0) {
+            SNode n = sc.nodes[c];
+            if ((n.kind == SKind.SETTING || n.kind == SKind.OBJECT) && !n.pub) {
+                i64 mark = o.field(n.name);
+                setting(sc, c, v.get(n.name), sc.defaultField(dflt, n.name), o);
+                o.pop(mark);
+            }
+            c = n.next;
+        }
+    }
+
+    // One setting, from v if it's there, else from a default; dflt is a default object's
+    // field with this name, or -1.
+    static void setting(Schema& sc, i64 s, Value v, i64 dflt, Out& o) {
+        SNode n = sc.nodes[s];
+        if (n.entries) {
+            entries(sc, s, v, dflt, o);
+            return;
+        }
+        if (n.letter == 'o' && n.dims == 0) {
+            object(sc, s, v, dflt, o);
+            return;
+        }
+        if (v.exists()) {
+            fromValue(sc, s, n.dims, v, o);
+            return;
+        }
+        if (dflt >= 0 && sc.nodes[dflt].hasValue) {
+            fromText(sc, s, n.dims, sc.nodes[dflt].value, o);
+            return;
+        }
+        if (n.hasValue) {
+            fromText(sc, s, n.dims, n.value, o);
+            return;
+        }
+        if (n.letter == 'o' && n.dims == 1 && countKind(sc, s, SKind.ELEMENT_DEFAULT) > 0) {
+            o.bw.count(countKind(sc, s, SKind.ELEMENT_DEFAULT), o.data);
+            i64 c = sc.nodes[s].first;
+            i64 i = 0;
+            while (c >= 0) {
+                if (sc.nodes[c].kind == SKind.ELEMENT_DEFAULT) {
+                    i64 mark = o.element(i);
+                    object(sc, s, absent(v), c, o);
+                    o.pop(mark);
+                    i++;
+                }
+                c = sc.nodes[c].next;
+            }
+            return;
+        }
+        o.fail("isn't set");
+    }
+
+    // A `.*` setting: the template's default entries, merged with v's entries of the same
+    // key, then v's other entries. None at all when neither gives any.
+    static void entries(Schema& sc, i64 s, Value v, i64 dflt, Out& o) {
+        if (v.exists() && v.kind() != Kind.OBJECT) {
+            o.fail("holds entries under keys, and this is ${kindName(v.kind())}");
+            return;
+        }
+        SNode n = sc.nodes[s];
+        bool objects = n.letter == 'o' && n.dims == 0;
+        // The default entries: entry nodes for objects, `"key"=value` pairs otherwise.
+        string pairs = dflt >= 0 && sc.nodes[dflt].hasValue ? sc.nodes[dflt].value : n.hasValue ? n.value : "";
+        i64 total = 0;
+        if (objects) {
+            total = countKind(sc, s, SKind.ENTRY_DEFAULT);
+        } else {
+            i64 k = 0;
+            while (k < pairs.len) {
+                total++;
+                k = Text.itemEnd(pairs, k) + 1;
+            }
+        }
+        if (v.exists()) {
+            i64 i = 0;
+            for (Entry e : v.entries()) {
+                if (isDefaultKey(sc, s, pairs, e.key, o) < 0 && !keyBefore(v, e.key, i)) {
+                    total++;
+                }
+                if (keyBefore(v, e.key, i)) {
+                    i64 mark = o.entry(e.key);
+                    o.fail("is given twice");
+                    o.pop(mark);
+                }
+                i++;
+            }
+        }
+        o.bw.count(total, o.data);
+        if (objects) {
+            i64 c = sc.nodes[s].first;
+            while (c >= 0) {
+                if (sc.nodes[c].kind == SKind.ENTRY_DEFAULT) {
+                    i64 at = o.scratch.len;
+                    u8 bad = @Text.unquote(sc.nodes[c].name, o.scratch);
+                    string key = o.scratch[at:o.scratch.len];
+                    if (bad != 0) {
+                        o.fail("has a default entry whose key isn't a string");
+                    }
+                    writeText(key, o);
+                    i64 mark = o.entry(key);
+                    object(sc, s, v.get(key), c, o);
+                    o.pop(mark);
+                }
+                c = sc.nodes[c].next;
+            }
+        } else {
+            i64 k = 0;
+            while (k < pairs.len) {
+                i64 end = Text.itemEnd(pairs, k);
+                string pair = pairs[k:end];
+                i64 q = Text.quotedEnd(pair, 0);
+                i64 at = o.scratch.len;
+                u8 bad = q < 0 ? status.INVALID : @Text.unquote(pair[0:q], o.scratch);
+                string key = o.scratch[at:o.scratch.len];
+                if (bad != 0 || q >= pair.len || pair[q] != '=') {
+                    o.fail("has a default entry the compiled template doesn't write as \"key\"=value");
+                    return;
+                }
+                writeText(key, o);
+                i64 mark = o.entry(key);
+                Value given = v.get(key);
+                if (given.exists()) {
+                    fromValue(sc, s, n.dims, given, o);
+                } else {
+                    fromText(sc, s, n.dims, pair[q + 1:pair.len], o);
+                }
+                o.pop(mark);
+                k = end + 1;
+            }
+        }
+        if (v.exists()) {
+            i64 i = 0;
+            for (Entry e : v.entries()) {
+                if (isDefaultKey(sc, s, pairs, e.key, o) < 0 && !keyBefore(v, e.key, i)) {
+                    writeText(e.key, o);
+                    i64 mark = o.entry(e.key);
+                    fromValue(sc, s, n.dims, e.value, o);
+                    o.pop(mark);
+                }
+                i++;
+            }
+        }
+    }
+
+    // Whether v's entries before the i-th have this key.
+    static bool keyBefore(Value v, string key, i64 i) {
+        i64 j = 0;
+        for (Entry e : v.entries()) {
+            if (j >= i) {
+                return false;
+            }
+            if (e.key == key) {
+                return true;
+            }
+            j++;
+        }
+        return false;
+    }
+
+    // Which default entry has this key: its index among them, or -1.
+    static i64 isDefaultKey(Schema& sc, i64 s, string pairs, string key, Out& o) {
+        i64 found = -1;
+        i64 i = 0;
+        if (sc.nodes[s].letter == 'o' && sc.nodes[s].dims == 0) {
+            i64 c = sc.nodes[s].first;
+            while (c >= 0 && found < 0) {
+                if (sc.nodes[c].kind == SKind.ENTRY_DEFAULT) {
+                    i64 mark = o.scratch.len;
+                    @_ = Text.unquote(sc.nodes[c].name, o.scratch);
+                    if (o.scratch[mark:o.scratch.len] == key) {
+                        found = i;
+                    }
+                    i++;
+                }
+                c = sc.nodes[c].next;
+            }
+        } else {
+            i64 k = 0;
+            while (k < pairs.len && found < 0) {
+                i64 end = Text.itemEnd(pairs, k);
+                i64 q = Text.quotedEnd(pairs[k:end], 0);
+                i64 mark = o.scratch.len;
+                if (q >= 0) {
+                    @_ = Text.unquote(pairs[k:k + q], o.scratch);
+                }
+                if (o.scratch[mark:o.scratch.len] == key) {
+                    found = i;
+                }
+                i++;
+                k = end + 1;
+            }
+        }
+        return found;
+    }
+
+    // A value, or an array of dims dimensions, from a tree.
+    static void fromValue(Schema& sc, i64 s, i64 dims, Value v, Out& o) {
+        SNode n = sc.nodes[s];
+        if (dims == 0) {
+            if (n.letter == 'o') {
+                object(sc, s, v, -1, o);
+                return;
+            }
+            Kind k = v.kind();
+            if (n.letter == 'z') {
+                if (k != Kind.BOOL) {
+                    o.fail("is a bool, and this is ${kindName(k)}");
+                    return;
+                }
+                bool b @_ = v.asBool();
+                o.bw.put(b ? 1 : 0, 1, o.data);
+                return;
+            }
+            if (n.letter == 't' || (n.letter == 'e' && sc.enums[n.enumId].letter == 't')) {
+                if (k != Kind.STRING) {
+                    o.fail("is ${typeName(sc, s)}, and this is ${kindName(k)}");
+                    return;
+                }
+                string text @_ = v.asString();
+                if (n.letter == 'e') {
+                    writeEnum(sc, s, text, o);
+                } else {
+                    writeText(text, o);
+                }
+                return;
+            }
+            if (k != Kind.INT && k != Kind.FLOAT) {
+                o.fail("is ${typeName(sc, s)}, and this is ${kindName(k)}");
+                return;
+            }
+            string digits @_ = v.text();
+            if (n.letter == 'e') {
+                writeEnum(sc, s, digits, o);
+            } else {
+                writeNumber(n.letter, digits, o);
+            }
+            return;
+        }
+        if (v.kind() != Kind.ARRAY) {
+            o.fail("is an array, and this is ${kindName(v.kind())}");
+            return;
+        }
+        o.bw.count(v.len(), o.data);
+        i64 i = 0;
+        for (Value e : v.items()) {
+            i64 mark = o.element(i);
+            fromValue(sc, s, dims - 1, e, o);
+            o.pop(mark);
+            i++;
+        }
+    }
+
+    // A value, or an array of dims dimensions, as a compiled template writes it.
+    static void fromText(Schema& sc, i64 s, i64 dims, string text, Out& o) {
+        SNode n = sc.nodes[s];
+        if (dims == 0) {
+            if (n.letter == 'z') {
+                if (text != "1" && text != "0") {
+                    o.fail("has a default that isn't 1 or 0");
+                    return;
+                }
+                o.bw.put(text == "1" ? 1 : 0, 1, o.data);
+                return;
+            }
+            if (n.letter == 't' || (n.letter == 'e' && sc.enums[n.enumId].letter == 't')) {
+                i64 at = o.scratch.len;
+                u8 bad = @Text.unquote(text, o.scratch);
+                if (bad != 0) {
+                    o.fail("has a default that isn't a quoted string");
+                    return;
+                }
+                string decoded = o.scratch[at:o.scratch.len];
+                if (n.letter == 'e') {
+                    writeEnum(sc, s, decoded, o);
+                } else {
+                    writeText(decoded, o);
+                }
+                return;
+            }
+            if (n.letter == 'e') {
+                writeEnum(sc, s, text, o);
+            } else {
+                writeNumber(n.letter, text, o);
+            }
+            return;
+        }
+        i64 count = 0;
+        i64 k = 0;
+        while (k < text.len) {
+            count++;
+            k = Text.itemEnd(text, k) + 1;
+        }
+        o.bw.count(count, o.data);
+        k = 0;
+        i64 i = 0;
+        while (k < text.len) {
+            i64 end = Text.itemEnd(text, k);
+            string item = text[k:end];
+            i64 mark = o.element(i);
+            if (dims > 1) {
+                if (item.len < 2 || item[0] != '[' || item[item.len - 1] != ']') {
+                    o.fail("has a default whose inner arrays aren't in brackets");
+                } else {
+                    fromText(sc, s, dims - 1, item[1:item.len - 1], o);
+                }
+            } else {
+                fromText(sc, s, 0, item, o);
+            }
+            o.pop(mark);
+            k = end + 1;
+            i++;
+        }
+    }
+
+    // A number in decimal, into a setting of the type letter.
+    static void writeNumber(u8 letter, string text, Out& o) {
+        string name = letterName(letter);
+        if (letter == 'f' || letter == 'd') {
+            f64 x @bad = f64.parse(text);
+            if (bad != 0) {
+                o.fail("is a ${name}, and ${text} isn't a number");
+                return;
+            }
+            if (letter == 'f') {
+                o.bw.put((u64) f32Bits((f32) x), 32, o.data);
+            } else {
+                o.bw.put(f64Bits(x), 64, o.data);
+            }
+            return;
+        }
+        i64 w = Decoder.width(letter);
+        u128 bits = 0;
+        if (letter.isUpper()) {
+            u128 x @bad = u128.parse(text);
+            if (bad != 0 || (w < 128 && x >> w != 0)) {
+                o.fail(bad == status.INVALID ? "is a ${name}, and ${text} isn't an integer" : "is a ${name}, and ${text} doesn't fit in it");
+                return;
+            }
+            bits = x;
+        } else {
+            i128 x @bad = i128.parse(text);
+            if (bad != 0 || (w < 128 && (x < -(1i128 << (w - 1)) || x >= (1i128 << (w - 1))))) {
+                o.fail(bad == status.INVALID ? "is a ${name}, and ${text} isn't an integer" : "is a ${name}, and ${text} doesn't fit in it");
+                return;
+            }
+            bits = (u128%) x;
+        }
+        if (w == 128) {
+            o.bw.put((u64%) bits, 64, o.data);
+            o.bw.put((u64) (bits >> 64), 64, o.data);
+        } else {
+            o.bw.put((u64%) bits, w, o.data);
+        }
+    }
+
+    // An enum's value: its position in the enum's list. A string enum's values are compared
+    // as text, a number enum's as numbers.
+    static void writeEnum(Schema& sc, i64 s, string given, Out& o) {
+        EnumDef d = sc.enums[sc.nodes[s].enumId];
+        for (i64 k = 0; k < d.count; k++) {
+            string v = sc.enumValues[d.start + k];
+            bool same = false;
+            if (d.letter == 't') {
+                i64 at = o.scratch.len;
+                @_ = Text.unquote(v, o.scratch);
+                same = o.scratch[at:o.scratch.len] == given;
+            } else {
+                same = sameNumber(d.letter, v, given);
+            }
+            if (same) {
+                o.bw.put((u64) k, Decoder.indexBits(d.count), o.data);
+                return;
+            }
+        }
+        u8[..>] list = [];
+        for (i64 k = 0; k < d.count; k++) {
+            if (k > 0) {
+                list.append(k == d.count - 1 ? " or " : ", ");
+            }
+            list.append(sc.enumValues[d.start + k]);
+        }
+        u8[..>] shown = [];
+        if (d.letter == 't') {
+            Text.quote(given, shown);
+        } else {
+            shown.append(given);
+        }
+        o.fail("is a ${d.name}, which is ${list}, and this is ${shown}");
+    }
+
+    static bool sameNumber(u8 letter, string a, string b) {
+        if (letter == 'f' || letter == 'd') {
+            f64 x @e1 = f64.parse(a);
+            f64 y @e2 = f64.parse(b);
+            return e1 == 0 && e2 == 0 && x == y;
+        }
+        if (letter == 'X') {
+            u128 x @e1 = u128.parse(a);
+            u128 y @e2 = u128.parse(b);
+            return e1 == 0 && e2 == 0 && x == y;
+        }
+        i128 x @e1 = i128.parse(a);
+        i128 y @e2 = i128.parse(b);
+        return e1 == 0 && e2 == 0 && x == y;
+    }
+
+    // A string: its length in bytes, then its bytes.
+    static void writeText(string text, Out& o) {
+        if (text.len > 4294967295) {
+            o.fail("is longer than compiled data holds, 4,294,967,295 bytes");
+            return;
+        }
+        o.bw.count(text.len, o.data);
+        for (u8 b : text) {
+            o.bw.put((u64) b, 8, o.data);
+        }
+    }
+
+    static i64 countKind(Schema& sc, i64 s, SKind kind) {
+        i64 n = 0;
+        i64 c = sc.nodes[s].first;
+        while (c >= 0) {
+            if (sc.nodes[c].kind == kind) {
+                n++;
+            }
+            c = sc.nodes[c].next;
+        }
+        return n;
+    }
+
+    static Value absent(Value v) {
+        return new Value(v.tree, -1);
+    }
+
+    // For messages: "a u8", "a renderDists".
+    static u8[.] typeName(Schema& sc, i64 s) {
+        u8 l = sc.nodes[s].letter;
+        if (l == 'e') {
+            return "a ${sc.enums[sc.nodes[s].enumId].name}";
+        }
+        return "a ${letterName(l)}";
+    }
+
+    static string letterName(u8 l) {
+        if (l == 'b') { return "i8"; }
+        if (l == 'B') { return "u8"; }
+        if (l == 's') { return "i16"; }
+        if (l == 'S') { return "u16"; }
+        if (l == 'i') { return "i32"; }
+        if (l == 'I') { return "u32"; }
+        if (l == 'l') { return "i64"; }
+        if (l == 'L') { return "u64"; }
+        if (l == 'x') { return "i128"; }
+        if (l == 'X') { return "u128"; }
+        if (l == 'f') { return "f32"; }
+        if (l == 'd') { return "f64"; }
+        if (l == 'z') { return "bool"; }
+        if (l == 't') { return "string"; }
+        return "object";
+    }
+
+    static string kindName(Kind k) {
+        switch (k) {
+            case ABSENT => { return "nothing"; }
+            case NULL => { return "null"; }
+            case BOOL => { return "a bool"; }
+            case INT => { return "an integer"; }
+            case FLOAT => { return "a number with a fraction"; }
+            case STRING => { return "a string"; }
+            case DATETIME => { return "a date"; }
+            case ARRAY => { return "an array"; }
+            case OBJECT => { return "an object"; }
+            default => { return "a key"; }
+        }
+    }
+}

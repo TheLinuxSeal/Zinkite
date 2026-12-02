@@ -8497,3 +8497,162 @@ void main() {
          [5] []\n"
     );
 }
+
+/// zink.config (CONFIG.md §7.3, §7.4): trees encoded against compiled templates, with groups,
+/// a re-entered object, enums, arrays of arrays, objects, entries, default entries and
+/// elements, and every scalar type at its edges. The bytes were checked against an encoder
+/// written separately from the spec; reading them back gives the trees, defaults filled
+/// in. Errors name each setting by its path.
+#[test]
+fn config_encode_and_read_match_the_format() {
+    let r = run(
+        r##"import zink.config.*;
+import zink.data.*;
+import zink.json.*;
+
+void roundTrip(string name, string template, string input) {
+    u8[..>] strings = [];
+    Node[..>] tree = [];
+    JsonParser p = new JsonParser(input);
+    Value v @bad = p.parse(tree, strings);
+    u8[..>] data = [];
+    u8[..>] errors = [];
+    u8 st = @config.encode(template, v, data, errors);
+    if (st != 0) {
+        print(errors);
+        println("${name}: encode ${status.name(st)}");
+        return;
+    }
+    println("${name} ${data.hex()}");
+    u8[..>] strings2 = [];
+    Node[..>] tree2 = [];
+    Value back @rb = config.read(template, data, tree2, strings2);
+    if (rb != 0) {
+        println("${name}: read ${status.name(rb)}");
+        return;
+    }
+    u8[..>] out = [];
+    @_ = json.write(out, back, 0);
+    println(out);
+}
+
+void main() {
+    roundTrip("example", "ocqIyMFZ4P5LCrwFImem_max_mb;oprofiles>osmall,med,large>Irender_distance;Igraphics_level=0<osmall>tname=\"Profile Small\"<<Bsome_cfg_outside_of_profiles", "{\"mem_max_mb\": 2048, \"profiles\": {\"small\": {\"render_distance\": 16}, \"med\": {\"render_distance\": 32}, \"large\": {\"render_distance\": 64}}, \"some_cfg_outside_of_profiles\": 5}");
+    roundTrip("forms", "wu7ntJ8mBewQT2ifI|renderDists=1,2,4,8,12,16;t\$prefix=\"Profile \";t#hosts=\"alpha\",\"beta\";S##ranges;o#servers>thost;Sport=80<o%profiles>e0render_distance=8;zvsync=1", "{\"ranges\": [[80, 90], [443]], \"servers\": [{\"host\": \"a\"}, {\"host\": \"b\", \"port\": 8443}], \"profiles\": {\"max\": {\"render_distance\": 16}, \"low\": {\"vsync\": false}}}");
+    roundTrip("defaults", "hyZcSF+83JIgwj03o%profiles>Brender_distance;Bgraphics_level=0;\"default\">render_distance=8<<o#servers>thost;Sport=80;>host=\"a\"<>host=\"b\";port=8443<<t%env=\"PATH\"=\"/usr/bin\"", "{}");
+    roundTrip("merged", "hyZcSF+83JIgwj03o%profiles>Brender_distance;Bgraphics_level=0;\"default\">render_distance=8<<o#servers>thost;Sport=80;>host=\"a\"<>host=\"b\";port=8443<<t%env=\"PATH\"=\"/usr/bin\"", "{\"profiles\": {\"default\": {\"graphics_level\": 3}, \"x\": {\"render_distance\": 1}}, \"servers\": [{\"host\": \"c\"}], \"env\": {\"HOME\": \"/root\"}}");
+    roundTrip("types", "DUeWu0lh43B90CGcba;Bb;sc;Sd;ie;If;lg;Lh;xi;Xj;fk;dl;zm;tn;to;I#p", "{\"a\": -128, \"b\": 255, \"c\": -32768, \"d\": 65535, \"e\": -2147483648, \"f\": 4294967295, \"g\": -9223372036854775808, \"h\": 18446744073709551615, \"i\": -170141183460469231731687303715884105728, \"j\": 340282366920938463463374607431768211455, \"k\": 1.5, \"l\": -0.1, \"m\": true, \"n\": \"héllo \\\"q\\\" \\\\ \$\", \"o\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"p\": [0, 1000003, 2000006, 3000009, 4000012, 5000015, 6000018, 7000021, 8000024, 9000027, 10000030, 11000033, 12000036, 13000039, 14000042, 15000045, 16000048, 17000051, 18000054, 19000057]}");
+    roundTrip("errors", "WXDiXEf1u0JTJuKhI|renderDists=1,2,4,8,12,16;t|quality=\"low\",\"high\";Bsmall;Lneeded;e0dist;e1q;o#servers>thost<t\$pub=\"x\"", "{\"small\": 300, \"dist\": 10, \"q\": \"mid\", \"servers\": [{\"host\": 5}, {\"port\": 1}], \"pub\": \"y\", \"extra\": 1}");
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "example 5a434401a1ca88c8c159e0fe4b0abc050008000010000000000000003494dc9b591a5b19c8545b181b1b0800000000000000100000000000004001\n\
+         {\"mem_max_mb\":2048,\"profiles\":{\"small\":{\"render_distance\":16,\"graphics_level\":0,\"name\":\"Profile Small\"},\"med\":{\"render_distance\":32,\"graphics_level\":0},\"large\":{\"render_distance\":64,\"graphics_level\":0}},\"some_cfg_outside_of_profiles\":5}\n\
+         forms 5a434401c2eee7b49f2605ec104f689f0815c6068716068995d185210814801600b11b801061500084d83e08c2b485e135c3f67637\n\
+         {\"hosts\":[\"alpha\",\"beta\"],\"ranges\":[[80,90],[443]],\"servers\":[{\"host\":\"a\",\"port\":80},{\"host\":\"b\",\"port\":8443}],\"profiles\":{\"max\":{\"render_distance\":16,\"vsync\":true},\"low\":{\"render_distance\":8,\"vsync\":false}}}\n\
+         defaults 5a43440187265c485fbcdc9220c23d37044756661656c7468700801061500084d83e080141055121812f7573722f62696e\n\
+         {\"profiles\":{\"default\":{\"render_distance\":8,\"graphics_level\":0}},\"servers\":[{\"host\":\"a\",\"port\":80},{\"host\":\"b\",\"port\":8443}],\"env\":{\"PATH\":\"/usr/bin\"}}\n\
+         merged 5a43440187265c485fbcdc9220c23d37084756661656c746873040e0050010c41814000241055121812f7573722f62696e10d2535311f522f7f64607\n\
+         {\"profiles\":{\"default\":{\"render_distance\":8,\"graphics_level\":3},\"x\":{\"render_distance\":1,\"graphics_level\":0}},\"servers\":[{\"host\":\"c\",\"port\":80}],\"env\":{\"PATH\":\"/usr/bin\",\"HOME\":\"/root\"}}\n\
+         types 5a4344010d4796bb4961e3707dd0219c80ff0080ffff00000080ffffffff0000000000000080ffffffffffffffff00000000000000000000000000000080ffffffffffffffffffffffffffffffff0000c03f9a9999999999b9bf71b4e15436b63710913811102e10125902f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0a20000000018127a003024f40048366e016048e801785a6202906cdc02a87e5603c090d003d8a24a04f0b4c40408c73e0520d9b80538eb320650fdac06680f27078021a10798331b08b0459508c8570f0900\n\
+         {\"a\":-128,\"b\":255,\"c\":-32768,\"d\":65535,\"e\":-2147483648,\"f\":4294967295,\"g\":-9223372036854775808,\"h\":18446744073709551615,\"i\":-170141183460469231731687303715884105728,\"j\":340282366920938463463374607431768211455,\"k\":1.5,\"l\":-0.1,\"m\":true,\"n\":\"héllo \\\"q\\\" \\\\ $\",\"o\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"p\":[0,1000003,2000006,3000009,4000012,5000015,6000018,7000021,8000024,9000027,10000030,11000033,12000036,13000039,14000042,15000045,16000048,17000051,18000054,19000057]}\n\
+         `pub` can only be read, not set\n\
+         `extra` isn't a setting of the template\n\
+         `small` is a u8, and 300 doesn't fit in it\n\
+         `needed` isn't set\n\
+         `dist` is a renderDists, which is 1, 2, 4, 8, 12 or 16, and this is 10\n\
+         `q` is a quality, which is \"low\" or \"high\", and this is \"mid\"\n\
+         `servers[0].host` is a string, and this is an integer\n\
+         `servers[1].port` isn't a setting of the template\n\
+         `servers[1].host` isn't set\n\
+         errors: encode INVALID\n"
+    );
+}
+
+/// config.read: OUT_OF_DATE for another template or format version, INVALID for data cut
+/// short or with more after it, and a damaged template caught by encode. Corrupted and cut
+/// data never crashes the reader.
+#[test]
+fn config_read_rejects_other_templates_and_bad_data() {
+    let r = run(
+        r##"import zink.config.*;
+import zink.data.*;
+import zink.json.*;
+import zink.random.*;
+
+void main() {
+    string t = "nFJG4ILytCrcUhtLI|renderDists=1,2,4,8,12,16;t#hosts=\"alpha\",\"beta\";o%profiles>e0render_distance=8;zvsync=1;tname=\"p\"<dratio=0.5";
+    string other = "vwI41vvIWxMsiUI8I|renderDists=1,2,4,8,12,16;t#hosts=\"alpha\",\"beta\";o%profiles>e0render_distance=8;zvsync=0;tname=\"p\"<dratio=0.5";
+    string damaged = "AFJG4ILytCrcUhtLI|renderDists=1,2,4,8,12,16;t#hosts=\"alpha\",\"beta\";o%profiles>e0render_distance=8;zvsync=1;tname=\"p\"<dratio=0.5";
+    u8[..>] strings = [];
+    Node[..>] tree = [];
+    JsonParser p = new JsonParser("{\"profiles\": {\"a\": {\"render_distance\": 2}, \"b\": {\"name\": \"x\"}}}");
+    Value v @_ = p.parse(tree, strings);
+    u8[..>] data = [];
+    u8[..>] errors = [];
+    config.encode(t, v, data, errors);
+    // Another template, another version of the format, a damaged template, and data cut short
+    // or with something after it.
+    u8[..>] s2 = [];
+    Node[..>] t2 = [];
+    Value r1 @e1 = config.read(other, data, t2, s2);
+    u8[..>] newer = [];
+    newer.append(data);
+    newer[3] = 2;
+    Value r2 @e2 = config.read(t, newer, t2, s2);
+    u8[..>] errs = [];
+    u8[..>] d2 = [];
+    u8 e3 = @config.encode(damaged, v, d2, errs);
+    Value r4 @e4 = config.read(t, data[0:data.len - 1], t2, s2);
+    u8[..>] longer = [];
+    longer.append(data);
+    longer +> 0;
+    Value r5 @e5 = config.read(t, longer, t2, s2);
+    Value r6 @e6 = config.read("BV0JIGIjrvGAMKunBx;I|renderDists=1,2,4,8,12,16;t#hosts=\"alpha\",\"beta\";o%profiles>e0render_distance=8;zvsync=1;tname=\"p\"<dratio=0.5", data, t2, s2);
+    println("${status.name(e1)} ${status.name(e2)} ${status.name(e3)} ${status.name(e4)} ${status.name(e5)} ${status.name(e6)}");
+    print(errs);
+    // Every corruption of one byte, and every cut, reads as some value or fails; none crashes.
+    Rng r = random.seeded(1);
+    i64 ok = 0;
+    i64 bad = 0;
+    for (i64 n = 0; n < 20000; n++) {
+        u8[..>] m = [];
+        m.append(data);
+        i64 at = r.range(16, data.len);
+        m[at] = (u8) r.range(0, 256);
+        if (r.chance(0.3)) {
+            i64 j = r.range(16, data.len);
+            m[j] = (u8) r.range(0, 256);
+        }
+        u8[..>] s3 = [];
+        Node[..>] t3 = [];
+        Value x @e = config.read(t, m, t3, s3);
+        if (e == 0) {
+            ok++;
+        } else {
+            bad++;
+        }
+    }
+    for (i64 cut = 0; cut < data.len; cut++) {
+        u8[..>] s3 = [];
+        Node[..>] t3 = [];
+        Value x @e = config.read(t, data[0:cut], t3, s3);
+        if (e == 0) {
+            println("a cut at ${cut} read");
+        }
+    }
+    println("${data.len} bytes; corrupted reads: ${ok} gave a value, ${bad} failed");
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "OUT_OF_DATE OUT_OF_DATE INVALID INVALID INVALID OUT_OF_DATE\n\
+         the compiled template is damaged: its first 16 characters aren't the hash of the rest\n\
+         44 bytes; corrupted reads: 8488 gave a value, 11512 failed\n"
+    );
+}

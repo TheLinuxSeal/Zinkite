@@ -1,0 +1,105 @@
+package zink.config;
+
+// Compiled data's bits (CONFIG.md §7.4): each value least significant bit first, filling
+// each byte from its lowest bit, with no padding between values.
+class BitReader {
+    final string data;
+    i64 pos;            // in bits
+    bool bad;           // ran past the end, or read something no writer writes
+
+    new(string data, i64 pos) {
+        this.data = data;
+        this.pos = pos;
+        this.bad = false;
+    }
+
+    // n bits, n from 0 to 64; 0, and bad, past the end.
+    mut u64 bits(i64 n) {
+        u64 v = 0;
+        i64 got = 0;
+        while (got < n) {
+            i64 at = pos >> 3;
+            if (at >= data.len) {
+                bad = true;
+                return 0;
+            }
+            i64 off = pos & 7;
+            i64 take = min(8 - off, n - got);
+            u64 b = ((u64) data[at] >> off) & ((1u64 << take) - 1);
+            v |= b << got;
+            got += take;
+            pos += take;
+        }
+        return v;
+    }
+
+    // A length or a count: a 2-bit prefix, then 4, 8, 16 or 32 bits.
+    mut i64 count() {
+        u64 p = bits(2);
+        i64 w = p == 0 ? 4 : p == 1 ? 8 : p == 2 ? 16 : 32;
+        return (i64) bits(w);
+    }
+
+    // Whether only zero padding, under 8 bits, is left.
+    mut bool atEnd() {
+        i64 left = data.len * 8 - pos;
+        if (left < 0 || left >= 8) {
+            return false;
+        }
+        return bits(left) == 0;
+    }
+}
+
+class BitWriter {
+    u64 acc;            // bits not yet a whole byte
+    i64 n;              // how many, under 8
+
+    new() {
+        this.acc = 0;
+        this.n = 0;
+    }
+
+    // The low `count` bits of v, count from 0 to 64.
+    mut void put(u64 v, i64 count, u8[..>]& out) {
+        u64 x = v;
+        i64 left = count;
+        while (left > 0) {
+            i64 take = min(8 - n, left);
+            acc |= (x & ((1u64 << take) - 1)) << n;
+            n += take;
+            left -= take;
+            x = x >> take;
+            if (n == 8) {
+                out +> (u8) acc;
+                acc = 0;
+                n = 0;
+            }
+        }
+    }
+
+    // A length or a count, in the narrowest of the four widths that holds it.
+    mut void count(i64 c, u8[..>]& out) {
+        if (c < 16) {
+            put(0, 2, out);
+            put((u64) c, 4, out);
+        } else if (c < 256) {
+            put(1, 2, out);
+            put((u64) c, 8, out);
+        } else if (c < 65536) {
+            put(2, 2, out);
+            put((u64) c, 16, out);
+        } else {
+            put(3, 2, out);
+            put((u64) c, 32, out);
+        }
+    }
+
+    // The last byte, padded with zero bits.
+    mut void finish(u8[..>]& out) {
+        if (n > 0) {
+            out +> (u8) acc;
+            acc = 0;
+            n = 0;
+        }
+    }
+}

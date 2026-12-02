@@ -1,0 +1,184 @@
+package zink.config;
+
+import zink.data.*;
+
+// Compiled data into a tree (CONFIG.md §7.4): the template's settings walked in order, each
+// object's fields together, every value there, with nothing to say a value is present.
+// Names and text go into the caller's strings, and the nodes into the caller's tree, in
+// document order, as a parser builds them (STDLIB §9.2).
+class Decoder {
+    private static extern("zr_f64_of_bits") f64 f64Of(u64 bits);
+    private static extern("zr_f32_of_bits") f32 f32Of(u32 bits);
+
+    // An object's settings, as an OBJECT node and its entries.
+    static void object(Schema& sc, i64 obj, BitReader& br, Node[..>]& tree, u8[..>]& strings) {
+        i64 at = tree.len;
+        tree +> new Node(Kind.OBJECT, 0, 0, 1, 0, 0, "");
+        i64 c = sc.nodes[obj].first;
+        while (c >= 0 && !br.bad) {
+            SNode n = sc.nodes[c];
+            if ((n.kind == SKind.SETTING || n.kind == SKind.OBJECT) && !n.pub) {
+                tree[at].count += 1;
+                tree +> new Node(Kind.KEY, 0, 0, 1, 0, 0, copy(n.name, strings));
+                value(sc, c, br, tree, strings);
+            }
+            c = n.next;
+        }
+        tree[at].size = (u32) (tree.len - at);
+    }
+
+    // One setting's value: entries under keys, if it has them, of arrays, if it is one.
+    static void value(Schema& sc, i64 s, BitReader& br, Node[..>]& tree, u8[..>]& strings) {
+        if (!sc.nodes[s].entries) {
+            array(sc, s, sc.nodes[s].dims, br, tree, strings);
+            return;
+        }
+        i64 at = tree.len;
+        tree +> new Node(Kind.OBJECT, 0, 0, 1, 0, 0, "");
+        i64 n = br.count();
+        for (i64 k = 0; k < n && !br.bad; k++) {
+            tree[at].count += 1;
+            tree +> new Node(Kind.KEY, 0, 0, 1, 0, 0, text(br, strings));
+            array(sc, s, sc.nodes[s].dims, br, tree, strings);
+        }
+        tree[at].size = (u32) (tree.len - at);
+    }
+
+    static void array(Schema& sc, i64 s, i64 dims, BitReader& br, Node[..>]& tree, u8[..>]& strings) {
+        if (dims == 0) {
+            if (sc.nodes[s].letter == 'o') {
+                object(sc, s, br, tree, strings);
+            } else {
+                scalar(sc, s, br, tree, strings);
+            }
+            return;
+        }
+        i64 at = tree.len;
+        tree +> new Node(Kind.ARRAY, 0, 0, 1, 0, 0, "");
+        i64 n = br.count();
+        for (i64 k = 0; k < n && !br.bad; k++) {
+            tree[at].count += 1;
+            array(sc, s, dims - 1, br, tree, strings);
+        }
+        tree[at].size = (u32) (tree.len - at);
+    }
+
+    static void scalar(Schema& sc, i64 s, BitReader& br, Node[..>]& tree, u8[..>]& strings) {
+        u8 letter = sc.nodes[s].letter;
+        if (letter == 'e') {
+            EnumDef d = sc.enums[sc.nodes[s].enumId];
+            u64 i = br.bits(indexBits(d.count));
+            if (i >= (u64) d.count) {
+                br.bad = true;
+                return;
+            }
+            string v = sc.enumValues[d.start + (i64) i];
+            i64 at = strings.len;
+            if (d.letter == 't') {
+                u8 st = @Text.unquote(v, strings);
+                if (st != 0) {
+                    br.bad = true;
+                }
+                tree +> new Node(Kind.STRING, 0, 0, 1, 0, 0, strings[at:strings.len]);
+            } else {
+                strings.append(v);
+                tree +> new Node(numberKind(d.letter), 0, 0, 1, 0, 0, strings[at:strings.len]);
+            }
+            return;
+        }
+        if (letter == 't') {
+            tree +> new Node(Kind.STRING, 0, 0, 1, 0, 0, text(br, strings));
+            return;
+        }
+        if (letter == 'z') {
+            tree +> new Node(Kind.BOOL, 0, 0, 1, 0, 0, br.bits(1) == 1 ? "true" : "false");
+            return;
+        }
+        i64 at = strings.len;
+        if (letter == 'f') {
+            strings.append("${f32Of((u32) br.bits(32))}");
+        } else if (letter == 'd') {
+            strings.append("${f64Of(br.bits(64))}");
+        } else if (letter == 'x' || letter == 'X') {
+            u64 lo = br.bits(64);
+            u64 hi = br.bits(64);
+            u128 u = ((u128) hi << 64) | (u128) lo;
+            if (letter == 'X') {
+                strings.append("${u}");
+            } else {
+                strings.append("${(i128%) u}");
+            }
+        } else {
+            i64 w = width(letter);
+            u64 v = br.bits(w);
+            if (letter.isUpper()) {
+                strings.append("${v}");
+            } else {
+                strings.append("${signed(v, w)}");
+            }
+        }
+        tree +> new Node(numberKind(letter), 0, 0, 1, 0, 0, strings[at:strings.len]);
+    }
+
+    // A string: its length, then its bytes, which must be UTF-8; a view of them in strings.
+    static string text(BitReader& br, u8[..>]& strings) {
+        i64 n = br.count();
+        i64 at = strings.len;
+        for (i64 k = 0; k < n && !br.bad; k++) {
+            strings +> (u8) br.bits(8);
+        }
+        if (!strings[at:strings.len].isValidUtf8()) {
+            br.bad = true;
+        }
+        return strings[at:strings.len];
+    }
+
+    static string copy(string s, u8[..>]& strings) {
+        i64 at = strings.len;
+        strings.append(s);
+        return strings[at:strings.len];
+    }
+
+    static Kind numberKind(u8 letter) {
+        return letter == 'f' || letter == 'd' ? Kind.FLOAT : Kind.INT;
+    }
+
+    // The bits of an integer or float type.
+    static i64 width(u8 letter) {
+        u8 l = letter.toLower();
+        if (l == 'b') {
+            return 8;
+        }
+        if (l == 's') {
+            return 16;
+        }
+        if (l == 'i' || l == 'f') {
+            return 32;
+        }
+        if (l == 'l' || l == 'd') {
+            return 64;
+        }
+        if (l == 'x') {
+            return 128;
+        }
+        return 0;
+    }
+
+    // As few bits as count n values: 0 for one, 3 for six.
+    static i64 indexBits(i64 n) {
+        i64 b = 0;
+        while ((1i64 << b) < n) {
+            b++;
+        }
+        return b;
+    }
+
+    // The low w bits of v as a signed number, w from 1 to 64.
+    static i64 signed(u64 v, i64 w) {
+        if (w == 64) {
+            return (i64%) v;
+        }
+        u64 m = 1u64 << (w - 1);
+        return (i64) (v ^ m) - (i64) m;
+    }
+}
