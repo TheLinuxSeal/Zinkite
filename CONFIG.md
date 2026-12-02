@@ -370,7 +370,10 @@ compiles to
 Imem_max_mb;oprofiles>osmall,med,large>Irender_distance;Igraphics_level=0<osmall>tname="Profile Small"<<Bsome_cfg_outside_of_profiles
 ```
 
-**The hash comes first** (Decided). The first 16 characters are base64 for a 96-bit hash of the rest of the string. 96 bits are 12 bytes, and base64 writes every 3 bytes as 4 characters, so the hash fills 16 characters exactly, with no padding and no unused bits; a 64-bit hash would take 11, with 2 bits of the last unused. Compiled data's header holds the same 96 bits (§7.4), so `read` compares the two without hashing anything, and `compile` hashes the rest again, which catches a template damaged while it was pasted. The examples here leave the hash out.
+**The hash comes first** (Decided). The first 16 characters are base64 for the first 96 bits of the SHA-256 (`hash.sha2_256`, `STDLIB.md` §8.3) of the rest of the string. 96 bits are 12 bytes, and base64 writes every 3 bytes as 4 characters, so the hash fills 16 characters exactly, with no padding and no unused bits; a 64-bit hash would take 11, with 2 bits of the last unused. Compiled data's header holds the same 96 bits (§7.4), so `read` compares the two without hashing anything, and `compile` hashes the rest again, which catches a template damaged while it was pasted. The examples here leave the hash out.
+
+- **SHA-256, not a faster hash** (Decided). The hash only tells data compiled for one template from data compiled for another, so any good hash would do: with 96 bits, two templates match by chance about once in 2⁹⁶. SHA-256 is already in the standard library, where xxh3 isn't yet, and every language computes it, so a tool in another language can check a compiled config's header. Its speed doesn't matter: it hashes a few hundred bytes, once, when a template or config is compiled, and `read` hashes nothing.
+- **It is a check, not a protection.** The hash isn't secret: it's in the program and in every compiled config. Anyone who can write a compiled config can give it the right header, so a hash can't stop a forged one; configs that must not be altered would need a key, a MAC or a signature, which is open (§9).
 
 **The `public` functions come with it** (Decided): after the settings, the functions a config can call, and the `local` functions and values they use, so `compile` needs nothing but the string. How they're written in it is open (§9).
 
@@ -524,5 +527,5 @@ of the template in §7.3 compiles to 342 bits, 43 bytes:
 - **What the compiled template doesn't write yet** (§7.3): entries a template gives under `.*`, elements an array of objects has by default, and template line numbers, so that errors can still name the template line that explains them.
 - **How the compiled template writes the `public` functions** (§7.3): their source, compacted, as items with a type letter of their own, or a form made for interpreting.
 - **A `config.load` that does both steps**: compile when the text is newer or `read` says `OUT_OF_DATE`, then read, so a program that compiles its own config needs one call.
-- **The header's hash**: the first 96 bits of xxh3's 128-bit hash, once `hash.xxh3` exists, or of a SHA-256.
+- **Signed configs**, for configs that must not be altered: a MAC or a signature in the compiled data's header, and where its key comes from.
 - **Environment variables**: none, for reproducible configs, or read through a `public` function the program provides.
