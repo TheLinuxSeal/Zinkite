@@ -220,6 +220,7 @@ Checked after parsing:
 ```
 modifier       = "public" | "private" | "static" | "mut" | "final"
                | "extern" [ "(" STRING ")" ]      (* a C function, with its C name: extern("glClearColor") *)
+               | "overload" "(" "operators" "." IDENT ")"   (* also an operator: overload(operators.ADD); Proposed, DESIGN §6.7 *)
                | "simd" ;                         (* contextual: §1.3, DESIGN §12.8 *)
 
 type_decl      = { modifier } ( class_decl | packed_decl | root_decl | interface_decl | enum_decl ) ;

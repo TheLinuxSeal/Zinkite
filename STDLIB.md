@@ -1568,9 +1568,8 @@ Integers of any size, as long as memory allows: a data stack reserves 8 GB, room
 - **Algorithms**: schoolbook multiplication, Knuth's long division, and decimal conversion by repeated division, all quadratic, which is fine to tens of thousands of digits. Karatsuba multiplication and divide-and-conquer conversion can come later without changing the representation.
 - **The inner loops are C in the runtime**, as the integer functions' are, and every operation is checked against Python's integers, which are exact.
 
-**Open (§11)**: whether big integers are a built-in type, `bigint`, with operators, or a library class with methods.
-- **Built in**, as `i128` and `string` are: `bigint x = math.factorial(1000) / 7 + 1;`, with literals of any length. It isn't operator overloading, since no class of a program's gets operators, as DESIGN §17 proposes for vector types. It needs the compiler to treat `bigint` as a value whose size varies inside expressions, as it does strings. Recommended: a type that exists to do arithmetic is hard to use without operators.
-- **A library class**: `BigInt c = a.plus(b.times(c));`. No compiler work, and every expression becomes a chain of calls.
+**A library class with operators** (Proposed): `BigInt` declares `+`, `-`, `*`, `/`, `%`, unary `-` and `==` with `overload(operators.X)` (DESIGN §6.7), so `BigInt x = math.factorial(1000) / 7 + 1;` reads as it would for a number, with no built-in type. `BigInt.parse("123...")` gives a number longer than any literal.
+- **Rejected: a built-in `bigint`**, as `i128` and `string` are, which would have needed the compiler to treat it as a value whose size varies inside expressions, for one type; declared operators give every numeric class the same. **And a class with methods only**, `a.plus(b.times(c))`, which makes a type that exists to do arithmetic hard to use.
 
 ### 10.5 Tests: `zink.test`
 ```
@@ -1707,7 +1706,6 @@ while (running) {
 - **Reading into classes**: filling a class from a tree by field name, and writing one out, need compile-time access to fields. That could be a restricted, compile-time-only reflection, or generated methods like Rust's `derive`.
 
 **Library design**
-- **Big integers: a built-in `bigint` with operators, or a `BigInt` class with methods** (§10.4).
 - **Scratch space for `stableSort` and `radixSort`**: n/2 and n elements on a scratch data stack. In-place versions avoid it, at some cost in speed.
 - **The `Args` option limit** of 64, and whether to check option names at compile time when they are literals.
 - **Sorted walks**: `fs.walk` returns entries in directory order. Sorting each directory's names needs more buffer space.
