@@ -84,6 +84,7 @@ Left out to stay light: inheritance, exceptions, destructors, reflection, dynami
 | Repeat loops | `while (T x : call)` makes the call before every pass and runs while its status is 0: `while (Pending p : todo ->)` | Decided | 9.4 |
 | Iterators | A value with `mut T next()` is an iterator, for for-each and repeat loops; `Iterator<T>` for generic code | Decided | 9.4 |
 | Multiple results | `(string, string) f()` returns a tuple, and `(string a, string b) = f();` destructures it; the status stays a `u8` | Decided | 9.5 |
+| Evaluation order | Left to right, as in Java: a call's receiver, then its arguments; an operator's left operand, then its right; an assignment's place, then its value | Proposed | 9.6 |
 | Index modes | `a[i]` checked, `a[%i]` wraps, `a[\|i]` clamps, `a[^k]` from the end | Decided | 4.10 |
 | Slices | `a[i:j]`, `a[i:]`, `a[:j]`, `a[:]`; `T[:]` is a read-only view and `T[:]&` a writable one; an array converts to a slice wherever one is expected | Decided | 4.10 |
 | Name | Zinkite; command `zink`, source files `.zn` | Decided | — |
@@ -1461,6 +1462,45 @@ enum Color { RED, GREEN, BLUE }
 
 ---
 
+### 9.6 Evaluation order (Proposed 2026-12-02)
+**Operands are evaluated left to right**, each completely, effects included, before the next one starts, and all of them before the operation that uses them. This is Java's rule (JLS §15.7), which §9.4's "follow Java" implies but nothing states, and which the C backend doesn't keep today.
+
+```
+i64 n = 0;
+i64 next() { n++; return n; }
+
+pair(next(), next())       // pair(1, 2)
+next() * 10 + next()       // 12
+xs[next()] = next();       // xs[1] = 2
+n = 10; n += next();       // 10 + 11: the place is read before the value is computed
+```
+
+- **A call**: the receiver, or the function value, then the arguments in order, then the call. A receiver that's a place is passed as a reference, so the method sees it as it is when the call runs: in `box.plus(bump())`, `plus` sees what `bump` left in `box`, as in Java. A `new`, a declared operator's call (§6.7, `a + b` is `a.add(b)`) and `a < b` on an ordered class (§10.1) are calls like any other.
+- **An operator**: the left operand, then the right. `&&`, `||` and `?:` keep their short-circuiting: the right operand, or the arm not chosen, isn't evaluated at all.
+- **An assignment** `p = v`: the parts of the place in order (the array or the object, then the index), then the value; then the place is checked and written. So `xs[3] = xs.pop();` checks 3 against the length after the pop, and stops, as the backend already does.
+- **A compound assignment** `p op= v`: the parts of the place, then the place is read, then `v`, then the operation and the write. `++` and `--` read and write at once, as one step.
+- **Everything else in order**: the elements of an array or tuple literal, and the parts of an interpolated string. `++`, `--` and the array removes (`->`, `-<`, `-^`, `^-`) are operands like any other.
+
+**Why:**
+- **A program means one thing.** C leaves the order of a call's arguments unspecified, and of most operands, so today the answer depends on the C compiler. `pair(next(), next())` gives 12 compiled by clang and 21 by gcc, and `xs[next()] = next()` writes `xs[2] = 1` with clang and `xs[1] = 2` with gcc. zink picks clang when it's installed, and the test helper `build_with` runs `cc`, which is often gcc, so a test can pass under `zink run` and fail in the suite; `BigIntArray`'s model test did (2026-12-02). Binary operands, array literals and compound assignments came out in order with both compilers in a probe, but C promises none of it, and an optimization level could change it.
+- **The reference check already assumes it.** Rule R's check follows the program's order (`REFERENCES.md` §5.2), and inside an expression that is source order. So `show(xs.pop(), xs[3])`, with `show(i64 removed, i64& kept)`, is accepted: the reference to `xs[3]` is taken after the removal, so it is in range or stops. Under clang it stops, "index 3 is out of range for length 3". Under gcc the arguments run right to left: the reference is taken first, the pop removes its element, and `show` reads the removed slot, the stale reference rule R exists to prevent. Making the order a rule makes the check sound for every C compiler.
+- **It is what the syntax promises.** Java, C#, Kotlin and JavaScript evaluate left to right, and Rust does except that an assignment's value comes before its place. C and C++ don't (C++17 orders some cases: an assignment right to left, `<<`, a member call's object before its arguments), and Go orders only calls and channel operations. A reader of Java-like code expects Java's order.
+
+**In C, every operand goes into a temporary, in order**, as if the program had written each one as a statement of its own: `show(xs.pop(), xs[3])` is compiled as `i64 removed = xs.pop(); i64& kept = xs[3]; show(removed, kept);`. Only a literal or a constant is left where it is, since nothing can change it. There is no analysis of which operands could affect each other, so there is none to get wrong.
+- **What an operand passes is what its temporary holds**: a reference for a `&` parameter, a slice for a view, a pointer for a variable-size value, and a copy only for a plain value. So nothing large is copied, and a callee's write through `kept` still reaches `xs[3]`.
+- **A place is held by its parts**: `xs[next()] = next();` holds `xs`'s pointer, then the index, then the value, and checks the index when it writes.
+- **The temporaries go where the expression is, not before its statement**: in `while (more() && show(xs.pop(), xs[3]))`, the pop must run on every pass and only when `more()` is true, so hoisting it above the `while` would be wrong. They go inside a GNU statement expression at the expression's own place, which the backend already uses, as for statuses: `pair(next(), next())` is `({ int64_t _o1 = next(); int64_t _o2 = next(); pair(_o1, _o2); })`. The same holds in `||`, `?:` and every loop header.
+- **The cost is expected to be nothing measurable**: at `-O2` clang and gcc keep the temporaries in registers and produce the same code as before, and at `-O0`, the default without `-O` (§14.4), each costs a store and a load. It is to be measured on the benchmarks (§15), by instruction counts, before this is Decided.
+
+**What changes for programs**: nothing for one whose operands don't affect each other. One whose operands do gets Java's result under every C compiler: today clang gives it for a call's arguments and gcc for an indexed assignment, and neither for both.
+
+**Rejected:**
+- **Leaving it unspecified**, as C does: programs differ by C compiler and flags, and rule R's check would need to consider every order, rejecting programs that are fine in source order.
+- **Rejecting expressions whose operands may affect each other**, as compilers warn about C's unsequenced modifications: it needs to know every function's effects, and it would reject reasonable code such as `new Point(r.range(0, w), r.range(0, h))`, which draws two random numbers in order.
+- **Temporaries only where operands can affect each other**, writing plain C when at most one operand has an effect and the others are literals, constants or locals it can't change. It saves nothing at `-O2`, where the C compiler removes the temporaries anyway, and it needs a rule for what each operand can change, through globals, fields, `&` arguments and `mut` receivers, where a mistake would bring back the unsoundness this section removes.
+- **Ordering only calls**, as Go does: `xs[next()] = next()` and `next() - next()` would stay unspecified.
+- **Right to left**, which some OCaml compilers do: nothing gains from reading against the text.
+
 ## 10. Generics
 - **Everything is monomorphized.** Values of different classes have different sizes, so each instantiation is compiled separately with sizes and offsets hardcoded. Goose does the same.
 - **Angle brackets** (`hashmap<K, V>`) are kept (Decided). Slot types inside them (`hashmap<string, u8[..>16]>`) work because `[...]` in a type is lexed on its own (§4.12).
@@ -2146,6 +2186,12 @@ Measured on 2026-11-17 with hand-written C models of both designs (`old/bench/re
 **Final fields and constants** (§6.1)
 142. A `final` field set in a constructor reads the same after the value is copied, sorted and moved; assigning it, `++`, inserting into it or calling a `mut` method on it outside a constructor is a compile error, and so is assigning one with an initializer in a constructor, or rebinding a `final` reference field with `.=`. `items[0] = new Item(...)` still compiles.
 143. `static final u8 GRASS = 1;` works as a case label and `static final i64 N = 8;` as a cap; a plain static, a local, or a `static final` set by a call is a compile error in either place, and so are a constant that doesn't fit its type and two labels with the same value.
+
+**Evaluation order** (§9.6)
+144. `pair(next(), next())` is `pair(1, 2)`, `next() * 10 + next()` is 12, and `xs[next()] = next()` writes `xs[1] = 2`, in programs built with clang and with gcc, at `-O0` and `-O2`.
+145. `n = 10; n += next();` leaves 21, and `box.plus(bump())` sees what `bump` left in `box`.
+146. `show(xs.pop(), xs[3])`, with `show(i64 removed, i64& kept)`, stops with index 3 out of range for length 3 under every C compiler; `xs[3] = xs.pop();` stops the same way.
+147. `a && f()`, `c ? f() : g()` and `while (more() && show(xs.pop(), xs[3]))` evaluate only what they choose, on every pass, and the benchmarks' instruction counts at `-O2` don't change.
 
 ---
 
