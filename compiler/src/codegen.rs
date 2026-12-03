@@ -25,12 +25,14 @@ use crate::program::{ClassKind, ConstVal, MethodInfo, Program, active, starts_em
 use crate::source::{SourceFile, Span};
 use crate::token::Prim;
 use crate::types::*;
+use order::{Operand, held};
 
 mod generics;
 mod interfaces;
 mod lambdas;
 mod layouts;
 mod maps;
+mod order;
 mod pools;
 mod records;
 mod sorting;
@@ -98,6 +100,12 @@ struct Gen<'p, 'a> {
     statics_init: String,
     next_site: u32,
     tmp: u32,
+    /// Declarations holding operands so they run in order, which `both` adds to and its
+    /// caller puts ahead of the code using them (DESIGN §9.6).
+    order_pre: String,
+    /// A built-in's operands held in order (DESIGN §9.6), by span: the C that reads each
+    /// one, its type as `rv` gives it, and whether the built-in's code read it.
+    held_ops: HashMap<(u32, u32), (String, Ty, bool)>,
     // the function being generated
     file: usize,
     class: ClassId,
@@ -406,6 +414,8 @@ impl<'p, 'a> Gen<'p, 'a> {
             statics_init: String::new(),
             next_site: 2,
             tmp: 0,
+            order_pre: String::new(),
+            held_ops: HashMap::new(),
             file: 0,
             class: 0,
             ret: Ty::Void,
@@ -2533,10 +2543,14 @@ impl<'p, 'a> Gen<'p, 'a> {
 
     /// Calls the constructor a `new` chose on storage `place`; gives its status, or 0.
     fn construct(&mut self, place: &str, args: &[ast::Arg], span: Span) -> String {
-        let Some((cargs, call)) = self.ctor_args(args, span) else {
+        let Some((mut cargs, call)) = self.ctor_args(args, span) else {
             return self.unsupported(span, "this constructor");
         };
-        call(self, &format!("&{}", place), &cargs)
+        // The arguments run in order (DESIGN §9.6).
+        let kinds: Vec<Operand> = args.iter().map(|a| self.operand(&a.expr)).collect();
+        let pre = self.in_order(&mut cargs, &kinds);
+        let code = call(self, &format!("&{}", place), &cargs);
+        held(&pre, code)
     }
 
     /// The C for a constructor's arguments, in order, and what makes the call from them
@@ -3233,6 +3247,10 @@ impl<'p, 'a> Gen<'p, 'a> {
     }
 
     fn expr(&mut self, e: &Expr, want: &Ty) -> String {
+        if let Some((code, t)) = self.held_op(e) {
+            self.borrow_arg = false;
+            return self.conv(&code, &t, want, e.span);
+        }
         let e = self.desugared(e);
         // A value with a growable field can't be copied yet: the copy would share the
         // field's storage with the original, as `logs +> a` once did. A method's plain
@@ -3337,9 +3355,12 @@ impl<'p, 'a> Gen<'p, 'a> {
             E::Tuple(xs) => {
                 if let Ty::Tuple(ts) = want {
                     let ct = self.cty(want, e.span);
-                    let parts: Vec<String> =
+                    let mut parts: Vec<String> =
                         xs.iter().zip(ts).map(|(x, t)| self.expr(x, t)).collect();
-                    return format!("(({}){{{}}})", ct, parts.join(", "));
+                    // An initializer list's order is unspecified in C (DESIGN §9.6).
+                    let kinds: Vec<Operand> = xs.iter().map(|x| self.operand(x)).collect();
+                    let pre = self.in_order(&mut parts, &kinds);
+                    return held(&pre, format!("(({}){{{}}})", ct, parts.join(", ")));
                 }
             }
             E::Switch(sw) => return self.switch_expr(sw, want),
@@ -3842,6 +3863,9 @@ impl<'p, 'a> Gen<'p, 'a> {
 
     /// An expression's value in its own type.
     fn rv(&mut self, e: &Expr) -> (String, Ty) {
+        if let Some(held) = self.held_op(e) {
+            return held;
+        }
         let e = self.desugared(e);
         let t = settle(&self.ty(e));
         match &e.kind {
@@ -4420,7 +4444,9 @@ impl<'p, 'a> Gen<'p, 'a> {
     }
 
     /// Element `i` of an array or slice, as an lvalue.
-    fn elem_ptr(&mut self, base: &Expr, idx: &str, span: Span) -> (String, Ty) {
+    /// The element of `base` at the index `idx`, as a C lvalue. `held` is the array, as a C
+    /// lvalue, when its address was taken already.
+    fn elem_ptr(&mut self, base: &Expr, held: Option<&str>, idx: &str, span: Span) -> (String, Ty) {
         let bt = self.ty(base);
         let arr = bt.unref().clone();
         let Some(el) = arr.elem().cloned() else {
@@ -4433,7 +4459,7 @@ impl<'p, 'a> Gen<'p, 'a> {
             let ca = self.arr(b.clone(), lay, ec.clone(), cap_of(&arr));
             let fix = idx.replace("LEN", &ca.len()).replace("LOC", &loc);
             let at = ca.at("_ci");
-            if !self.is_place(base) && !is_ref(&bt) {
+            if held.is_none() && !self.is_place(base) && !is_ref(&bt) {
                 let v = self.expr(base, &arr);
                 return (
                     format!(
@@ -4443,7 +4469,10 @@ impl<'p, 'a> Gen<'p, 'a> {
                     el,
                 );
             }
-            let (p, _) = self.place(base);
+            let p = match held {
+                Some(h) => h.to_string(),
+                None => self.place(base).0,
+            };
             return (
                 format!(
                     "(*({{ __typeof__({}) *{} = &({}); int64_t _ci = {}; &{}; }}))",
@@ -4452,7 +4481,10 @@ impl<'p, 'a> Gen<'p, 'a> {
                 el,
             );
         }
-        let v = self.expr(base, &arr);
+        let v = match held {
+            Some(h) => h.to_string(),
+            None => self.expr(base, &arr),
+        };
         if layout(&arr) == Some(Layout::Chk) {
             // Three loads: the chunk's head, the slot, then the element (DESIGN §4.3).
             let fix = idx.replace("LEN", &format!("{}.n", b)).replace("LOC", &loc);
@@ -4525,9 +4557,51 @@ impl<'p, 'a> Gen<'p, 'a> {
         index: &Expr,
         span: Span,
     ) -> (String, Ty) {
+        // An index that does something, as `xs[xs.pop()]` or `xs[f()]`, runs before the
+        // array's length is read, and after the array is found (DESIGN §9.6).
+        if self.operand(index) == Operand::Acts && (self.is_place(base) || is_ref(&self.ty(base))) {
+            let (pre, held, i) = self.index_parts(base, index);
+            let (el, t) = self.index_at(base, held.as_deref(), mode, &i, index, span);
+            return (format!("(*({{ {}&({}); }}))", pre, el), t);
+        }
         // An index held in a reference, as `src[pos]` with an `i64& pos`, is its value.
         let it = settle(self.ty(index).unref());
         let raw = self.expr(index, &it);
+        self.index_at(base, None, mode, &raw, index, span)
+    }
+
+    /// The parts of `base[index]`, a place, held in order (DESIGN §9.6): the array's
+    /// address, unless it can't change, then the index. Gives the declarations, the array
+    /// to use after them when it was held, and the index's C.
+    fn index_parts(&mut self, base: &Expr, index: &Expr) -> (String, Option<String>, String) {
+        let mut pre = String::new();
+        let held = if self.fixed_place(base) {
+            None
+        } else {
+            let (p, _) = self.place(base);
+            let t = self.tmp("ab");
+            let _ = write!(pre, "__auto_type {} = &({}); ", t, p);
+            Some(format!("(*{})", t))
+        };
+        let it = settle(self.ty(index).unref());
+        let raw = self.expr(index, &it);
+        let t = self.tmp("ai");
+        let _ = write!(pre, "__auto_type {} = {}; ", t, raw);
+        (pre, held, t)
+    }
+
+    /// The element of `base` at the index whose C is `raw`, checked as `mode` says.
+    fn index_at(
+        &mut self,
+        base: &Expr,
+        held: Option<&str>,
+        mode: ast::IndexMode,
+        raw: &str,
+        index: &Expr,
+        span: Span,
+    ) -> (String, Ty) {
+        let it = settle(self.ty(index).unref());
+        let raw = raw.to_string();
         let i = index_c(&raw, &it);
         let oob = self.on_fail(34, "zr_ix_fail(LOC, _zxi, _zxn)".to_string());
         let empty = self.on_fail(
@@ -4547,7 +4621,7 @@ impl<'p, 'a> Gen<'p, 'a> {
             },
             ast::IndexMode::Clamp => format!("ZR_IX_CLAMP({}, LEN, {})", i, empty),
         };
-        self.elem_ptr(base, &fix, span)
+        self.elem_ptr(base, held, &fix, span)
     }
 
     /// A bound of a slice, given the name of the length it counts back from.
@@ -4622,6 +4696,19 @@ impl<'p, 'a> Gen<'p, 'a> {
         hi: Option<&ast::Bound>,
         span: Span,
     ) -> (String, Ty) {
+        if let Some(r) = self.slice_in_order(base, lo, hi, span) {
+            return r;
+        }
+        self.slice_of(base, lo, hi, span)
+    }
+
+    fn slice_of(
+        &mut self,
+        base: &Expr,
+        lo: Option<&ast::Bound>,
+        hi: Option<&ast::Bound>,
+        span: Span,
+    ) -> (String, Ty) {
         let bt = self.ty(base);
         let arr = bt.unref().clone();
         let Some(el) = arr.elem().cloned() else {
@@ -4680,11 +4767,29 @@ impl<'p, 'a> Gen<'p, 'a> {
         }
         if let Some(c) = capture {
             let tt = settle(&self.ty(target));
+            // The place's parts run before the value (DESIGN §9.6).
+            let tk = if self.fixed_place(target) {
+                Operand::Fixed
+            } else {
+                self.operand(target)
+            };
+            let first = if !Self::order_shows(&[tk, self.operand(value)]) {
+                None
+            } else if let Some((hp, place)) = self.held_place(target) {
+                Some((hp, place))
+            } else {
+                let (p, pt) = self.place(target);
+                let ct = self.cty(&pt, value.span);
+                Some((self.update_ptr(&ct, &p), "*_p".to_string()))
+            };
             let places = self.capture_places(c, false);
             let (val, pre, one, deep) = self.with_status_in(value, &tt, c.catches_inside());
-            let (p, _) = self.place(target);
+            let (hp, p) = match first {
+                Some(f) => f,
+                None => (String::new(), self.place(target).0),
+            };
             let set = self.capture_set(&places, &one, &deep, value.span);
-            return format!("({{ {} {} {} = {}; }})", pre, set, p, val);
+            return format!("({{ {} {} {} {} = {}; }})", hp, pre, set, p, val);
         }
         if op == AssignOp::Assign
             && let Some(code) = self.record_field_write(target, value)
@@ -4718,6 +4823,9 @@ impl<'p, 'a> Gen<'p, 'a> {
                 {
                     return self.copy_into_view(target, value, span);
                 }
+                if let Some(code) = self.assign_in_order(target, value, span) {
+                    return code;
+                }
                 let (p, pt) = self.place(target);
                 if self.vs_class(&pt) {
                     return self.vs_assign(&p, value, &pt);
@@ -4729,8 +4837,6 @@ impl<'p, 'a> Gen<'p, 'a> {
                 format!("({} = {})", p, v)
             }
             _ => {
-                let (p, pt) = self.place(target);
-                let ct = self.cty(&pt, span);
                 let bop = match op {
                     AssignOp::Add => BinOp::Add,
                     AssignOp::Sub => BinOp::Sub,
@@ -4752,12 +4858,30 @@ impl<'p, 'a> Gen<'p, 'a> {
                 let vt = if matches!(bop, BinOp::Shl | BinOp::Shr) {
                     settle(&self.ty(value))
                 } else {
-                    pt.clone()
+                    settle(self.ty(target).unref())
                 };
-                let v = self.expr(value, &vt);
-                let code = self.arith_code(bop, "*_p", &v, &pt, span);
+                // An element is checked again when it's written, after the value has run,
+                // which may have removed it (DESIGN §9.6).
+                if self.operand(value) == Operand::Acts
+                    && let Some((pre, place)) = self.held_place(target)
+                {
+                    let pt = settle(self.ty(target).unref());
+                    let v = self.expr(value, &vt);
+                    let (o, w) = (self.tmp("o"), self.tmp("av"));
+                    let code = self.arith_code(bop, &o, &w, &pt, span);
+                    return format!(
+                        "({{ {}__auto_type {} = {}; __auto_type {} = {}; {} = {}; }})",
+                        pre, o, place, w, v, place, code
+                    );
+                }
+                let (p, pt) = self.place(target);
+                let ct = self.cty(&pt, span);
+                // The place is read before the value runs (DESIGN §9.6).
+                let mut ops = vec!["*_p".to_string(), self.expr(value, &vt)];
+                let pre = self.in_order(&mut ops, &[Operand::Quiet, self.operand(value)]);
+                let code = self.arith_code(bop, &ops[0], &ops[1], &pt, span);
                 let ptr = self.update_ptr(&ct, &p);
-                format!("({{ {} *_p = {}; }})", ptr, code)
+                format!("({{ {} {}*_p = {}; }})", ptr, pre, code)
             }
         }
     }
@@ -4878,13 +5002,15 @@ impl<'p, 'a> Gen<'p, 'a> {
                 } else {
                     t.clone()
                 };
-                let a = self.expr(l, &rt);
                 let bt = if matches!(op, Shl | Shr) {
                     settle(self.ty(r).unref())
                 } else {
                     rt.clone()
                 };
-                let b = self.expr(r, &bt);
+                // In order (DESIGN §9.6): a shift's macro reads its count first.
+                let saved = std::mem::take(&mut self.order_pre);
+                let (a, b) = self.both(l, &rt, r, &bt);
+                let pre = std::mem::replace(&mut self.order_pre, saved);
                 let b = if matches!(op, Shl | Shr) {
                     format!("(int64_t)({})", b)
                 } else {
@@ -4900,12 +5026,20 @@ impl<'p, 'a> Gen<'p, 'a> {
                 } else {
                     self.arith_code(op, &a, &b, &rt, span)
                 };
-                (code, rt)
+                (held(&pre, code), rt)
             }
         }
     }
 
     fn compare(&mut self, op: BinOp, l: &Expr, r: &Expr, span: Span) -> String {
+        // The operands run in order (DESIGN §9.6): `both` leaves what holds them here.
+        let saved = std::mem::take(&mut self.order_pre);
+        let code = self.compare_inner(op, l, r, span);
+        let pre = std::mem::replace(&mut self.order_pre, saved);
+        held(&pre, code)
+    }
+
+    fn compare_inner(&mut self, op: BinOp, l: &Expr, r: &Expr, span: Span) -> String {
         let sym = match op {
             BinOp::Eq => "==",
             BinOp::Ne => "!=",
@@ -4937,8 +5071,7 @@ impl<'p, 'a> Gen<'p, 'a> {
         };
         // Handles are equal when they name the same slot in the same generation.
         if matches!(lu, Ty::Handle(_)) {
-            let a = self.expr(l, &lu);
-            let b = self.expr(r, &ru);
+            let (a, b) = self.both(l, &lu, r, &ru);
             let eq = format!(
                 "({{ zr_handle _ha = {}, _hb = {}; _ha.i == _hb.i && _ha.g == _hb.g; }})",
                 a, b
@@ -4952,8 +5085,8 @@ impl<'p, 'a> Gen<'p, 'a> {
         let textish = |t: &Ty| matches!(t, Ty::Slice(_) | Ty::View(_) | Ty::Array(..));
         if textish(&lu) && textish(&ru) {
             let el = lu.elem().cloned().unwrap_or(Ty::u8());
-            let a = self.expr(l, &Ty::Slice(Box::new(el.clone())));
-            let b = self.expr(r, &Ty::Slice(Box::new(el.clone())));
+            let st = Ty::Slice(Box::new(el.clone()));
+            let (a, b) = self.both(l, &st, r, &st);
             // Elements whose bytes aren't their value, as text views and floats, are
             // compared one by one with `==`.
             if matches!(op, BinOp::Eq | BinOp::Ne) && !self.bytes_are_value(&el) {
@@ -4993,8 +5126,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                     && !lossless(*b, *a) =>
             {
                 // Exact comparison of a signed and an unsigned value (DESIGN §9.2).
-                let x = self.expr(l, &lu);
-                let y = self.expr(r, &ru);
+                let (x, y) = self.both(l, &lu, r, &ru);
                 let (f, st, ut) = if bits(*a) == 128 || bits(*b) == 128 {
                     ("zr_cmp_su128", "zr_i128", "zr_u128")
                 } else {
@@ -5011,8 +5143,7 @@ impl<'p, 'a> Gen<'p, 'a> {
             }
             _ => {
                 let common = common_type(&lu, &ru);
-                let a = self.expr(l, &common);
-                let b = self.expr(r, &common);
+                let (a, b) = self.both(l, &common, r, &common);
                 format!("({} {} {})", a, sym, b)
             }
         }
@@ -5737,17 +5868,22 @@ impl<'p, 'a> Gen<'p, 'a> {
                 let targs = fact.targs.clone();
                 let (mut fname, map) = self.method_ref(c, i, recv.as_ref(), &targs, e.span);
                 let mut cargs = Vec::new();
+                // What each operand's place in the order can matter to (DESIGN §9.6).
+                let mut kinds = Vec::new();
                 let mut rest: &[Ty] = &params;
                 if let E::Member { expr: base, .. } = &callee.kind {
                     let bt = self.ty(base);
                     if recv_arg {
                         cargs.push(self.expr(base, &params[0]));
+                        kinds.push(self.operand(base));
                         rest = &params[1..];
                     } else if !is_static {
                         cargs.push(self.receiver(base, &bt));
+                        kinds.push(self.receiver_operand(base, &bt));
                     }
                 } else if !is_static {
                     cargs.push("self".into());
+                    kinds.push(Operand::Fixed);
                 }
                 let runtime_c = m.c_name.as_deref().filter(|n| n.starts_with("zr_"));
                 // C fills only the array it was declared with: an array on a data stack.
@@ -5785,6 +5921,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                     // The runtime's own C takes Zinkite's representations as they are.
                     for (a, p) in args.iter().zip(rest) {
                         cargs.push(self.expr(&a.expr, p));
+                        kinds.push(self.operand(&a.expr));
                     }
                 } else if m.c_name.is_some() {
                     // An explicit `extern`: each argument as its declaration says it
@@ -5797,6 +5934,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                             .get(k)
                             .is_some_and(|d| matches!(d.ty.kind, ast::TypeKind::String));
                         cargs.push(self.c_arg(v, p, nul));
+                        kinds.push(self.operand(&a.expr));
                     }
                 } else {
                     // A lambda that captures goes to a copy of the function made for it
@@ -5820,6 +5958,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                         self.borrow_arg = true;
                         cargs.push(self.arg_code(&a.expr, p));
                         self.borrow_arg = false;
+                        kinds.push(self.operand(&a.expr));
                     }
                     if !bound.is_empty() && !over.is_empty() {
                         let u = self.unsupported(
@@ -5855,10 +5994,11 @@ impl<'p, 'a> Gen<'p, 'a> {
                 let r = settle(&r);
                 // Where to build an array result (DESIGN §3.3).
                 let into = m.c_name.is_none() && self.returns_into(&r);
+                let pre = self.in_order(&mut cargs, &kinds);
                 if into {
                     cargs.insert(0, direct.clone().unwrap_or_else(|| "NULL".into()));
                 }
-                let mut code = format!("{}({})", fname, cargs.join(", "));
+                let mut code = held(&pre, format!("{}({})", fname, cargs.join(", ")));
                 if into && self.vs_class(&r) {
                     // One built on the callee's own data stack, which its next call reuses,
                     // is copied to the scratch stack, as an array is: `a * a + b * b`.
@@ -5883,12 +6023,15 @@ impl<'p, 'a> Gen<'p, 'a> {
                 let cname = cname.clone();
                 let params: Vec<Ty> = fact.params.iter().map(|t| self.sb(t)).collect();
                 let mut cargs = Vec::new();
+                let mut kinds = Vec::new();
                 for (a, p) in args.iter().zip(&params) {
                     let v = self.expr(&a.expr, p);
                     cargs.push(self.c_arg(v, p, true));
+                    kinds.push(self.operand(&a.expr));
                 }
+                let pre = self.in_order(&mut cargs, &kinds);
                 CallOut {
-                    code: format!("{}({})", cname, cargs.join(", ")),
+                    code: held(&pre, format!("{}({})", cname, cargs.join(", "))),
                     ret,
                     fails: false,
                 }
@@ -5911,15 +6054,16 @@ impl<'p, 'a> Gen<'p, 'a> {
                     };
                 }
                 let ft = settle(&self.ty(callee));
-                let f = self.expr(callee, &ft);
+                let mut ops = vec![self.expr(callee, &ft)];
+                let mut kinds = vec![self.operand(callee)];
                 let params: Vec<Ty> = fact.params.iter().map(|t| self.sb(t)).collect();
-                let cargs: Vec<String> = args
-                    .iter()
-                    .zip(&params)
-                    .map(|(a, p)| self.expr(&a.expr, p))
-                    .collect();
+                for (a, p) in args.iter().zip(&params) {
+                    ops.push(self.expr(&a.expr, p));
+                    kinds.push(self.operand(&a.expr));
+                }
+                let pre = self.in_order(&mut ops, &kinds);
                 CallOut {
-                    code: format!("({})({})", f, cargs.join(", ")),
+                    code: held(&pre, format!("({})({})", ops[0], ops[1..].join(", "))),
                     ret,
                     fails: true,
                 }
@@ -5980,13 +6124,13 @@ impl<'p, 'a> Gen<'p, 'a> {
         self.call_names.push((name.to_string(), e.span));
         // Taken first, so the calls in the receiver and the arguments don't see it.
         let into = self.builtin_into.take();
-        let c = self.builtin_inner(e, callee, name, args, params, ret, into);
+        let c = self.builtin_in_order(e, callee, name, args, params, ret, into);
         self.call_names.pop();
         c
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn builtin_inner(
+    pub(super) fn builtin_inner(
         &mut self,
         e: &Expr,
         callee: &Expr,
@@ -6797,16 +6941,19 @@ impl<'p, 'a> Gen<'p, 'a> {
                 )
             }
             "getOr" => {
+                // Both arguments run, in order, as any call's do (DESIGN §9.6).
                 let i = arg(self, 0);
                 let f = arg(self, 1);
+                let ec = self.cty(&el, span);
                 ok(
                     format!(
-                        "({{ {} int64_t _i = {}; _i >= 0 && _i < {} ? {} : {}; }})",
+                        "({{ {} int64_t _i = {}; {} _f = {}; _i >= 0 && _i < {} ? {} : _f; }})",
                         ptr,
                         i,
+                        ec,
+                        f,
                         len,
-                        arr.at("_i"),
-                        f
+                        arr.at("_i")
                     ),
                     el,
                 )

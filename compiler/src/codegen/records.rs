@@ -451,12 +451,17 @@ impl<'p, 'a> Gen<'p, 'a> {
         let params: Vec<Ty> = fact.params.iter().map(|x| self.sb(x)).collect();
         let fname = self.ctor_fn(*id, ki, cargs, span);
         let mut cs = vec!["_dst".to_string(), "&_kl".to_string()];
+        let mut kinds = vec![Operand::Fixed, Operand::Fixed];
         for (a, p) in args.iter().zip(&params) {
             cs.push(self.arg_code(&a.expr, p));
+            kinds.push(self.operand(&a.expr));
         }
+        // The arguments run in order (DESIGN §9.6).
+        let pre = self.in_order(&mut cs, &kinds);
         self.rec_ctor = Some((t.clone(), n));
         format!(
-            "({{ int64_t _kl; uint8_t _ks = {}({}); _rc = _dst + _kl; _ks; }})",
+            "({{ int64_t _kl; {}uint8_t _ks = {}({}); _rc = _dst + _kl; _ks; }})",
+            pre,
             fname,
             cs.join(", ")
         )

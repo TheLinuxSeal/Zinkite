@@ -9712,3 +9712,331 @@ void main() {
         "ccccc true true false false true\nvvc true\n",
     );
 }
+
+/// Builds a program with the C compiler `cc` at the optimization `opt`, or None when `cc`
+/// isn't installed.
+fn build_cc(text: &str, cc: &str, opt: &str) -> Option<std::path::PathBuf> {
+    let file = SourceFile::new("prog.zn", text);
+    let (_, c) = zink::compile_c(std::slice::from_ref(&file));
+    let c = c.expect("compiles to C");
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let name = format!("order-{cc}{opt}-{:x}", {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut h);
+        h.finish()
+    });
+    let src = dir.join(format!("{name}.c"));
+    let exe = dir.join(&name);
+    std::fs::write(&src, c).unwrap();
+    let status = Command::new(cc)
+        .args([
+            "-std=gnu11",
+            "-w",
+            "-fwrapv",
+            "-fno-strict-aliasing",
+            "-ffp-contract=off",
+            opt,
+        ])
+        .arg(&src)
+        .arg("-o")
+        .arg(&exe)
+        .args(["-lm", "-lpthread"])
+        .status()
+        .ok()?;
+    assert!(status.success(), "{cc} {opt} didn't build it");
+    Some(exe)
+}
+
+/// A program run as built by each C compiler there is, clang and gcc, at `-O0` and `-O2`:
+/// each build's name and run.
+fn under_every_cc(text: &str) -> Vec<(String, Run)> {
+    let mut runs = Vec::new();
+    for cc in ["clang", "gcc"] {
+        for opt in ["-O0", "-O2"] {
+            if let Some(exe) = build_cc(text, cc, opt) {
+                runs.push((format!("{cc} {opt}"), exec(&exe, &[])));
+            }
+        }
+    }
+    if runs.is_empty() {
+        let exe = build_cc(text, "cc", "-O2").expect("a C compiler");
+        runs.push(("cc -O2".into(), exec(&exe, &[])));
+    }
+    runs
+}
+
+/// Operands run left to right, whatever C compiler builds the program (DESIGN §9.6,
+/// §18 tests 144 and 145).
+#[test]
+fn operands_run_left_to_right_under_every_c_compiler() {
+    let text = r##"i64 log = 0;
+
+// Notes that operand v ran: the log's digits are the operands in the order they ran.
+i64 t(i64 v) {
+    log = log * 10 + v;
+    return v;
+}
+
+i64 n = 0;
+
+i64 next() {
+    n++;
+    return n;
+}
+
+i64 pair(i64 a, i64 b) {
+    return a * 10 + b;
+}
+
+i64 three(i64 a, i64 b, i64 c) {
+    return a * 100 + b * 10 + c;
+}
+
+class Box {
+    i64 v;
+
+    i64 plus(i64 k) {
+        return v * 10 + k;
+    }
+
+    static Box make(i64 v) {
+        t(v);
+        return new Box(v);
+    }
+}
+
+Box box = new Box(0);
+
+i64 bump() {
+    box.v = 9;
+    return 1;
+}
+
+class Pt {
+    i64 a;
+    i64 b;
+}
+
+class V2 implements ordered {
+    i64 x;
+
+    overload(operators.ADD) V2 plus(V2 o) {
+        return new V2(x + o.x);
+    }
+
+    i32 compareTo(V2 o) {
+        return x < o.x ? -1 : (x > o.x ? 1 : 0);
+    }
+}
+
+V2 vt(i64 v) {
+    t(v);
+    return new V2(v);
+}
+
+string w(i64 v) {
+    t(v);
+    return "w";
+}
+
+i64[..>] arr(i64 v) {
+    t(v);
+    return [5, 6, 7];
+}
+
+void show(string what) {
+    print("${what} ${log}, ");
+    log = 0;
+}
+
+void main() {
+    n = 0;
+    i64 a = pair(next(), next());
+    n = 0;
+    i64 b = next() * 10 + next();
+    i64[..>] xs = [0, 0, 0, 0];
+    n = 0;
+    xs[next()] = next();
+    n = 10;
+    n += next();
+    box.v = 1;
+    i64 d = box.plus(bump());
+    println("${a} ${b} ${xs} ${n} ${d}");
+    three(t(1), t(2), t(3));
+    show("args");
+    i64 sh = t(1) << t(2);
+    show("shift");
+    bool lt = t(1) < t(2);
+    show("compare");
+    bool eq = w(1) == w(2);
+    show("text");
+    xs[t(1)] += t(2);
+    show("compound");
+    (i64 p, i64 q) = (t(1), t(2));
+    show("tuple");
+    Pt pt = new Pt(t(1), t(2));
+    show("new");
+    i64 r = Box.make(t(1)).plus(t(2));
+    show("receiver");
+    func(i64, i64 => i64) f = (i64 x, i64 y) => x + y;
+    i64 fv = f(t(1), t(2));
+    show("value");
+    i64 ix = arr(t(1))[t(2)];
+    show("index");
+    V2 v = vt(1) + vt(2);
+    show("operator");
+    bool vl = vt(1) < vt(2);
+    show("ordered");
+    xs.swap(t(1), t(2));
+    show("builtin");
+    hashmap<string, i64> m = [];
+    m.put(w(1), t(2));
+    show("map");
+    xs[t(1)] = xs[t(2)] + t(3);
+    show("assign");
+    i64 g = xs.getOr(t(1), t(2));
+    show("getOr");
+    println("");
+    println("${sh} ${lt} ${eq} ${p}${q} ${pt.a}${pt.b} ${r} ${fv} ${ix} ${v.x} ${vl} ${xs} ${g}");
+}
+"##;
+    let expected = "12 12 [0, 2, 0, 0] 21 91\n\
+        args 123, shift 12, compare 12, text 12, compound 12, tuple 12, new 12, receiver 112, \
+        value 12, index 112, operator 12, ordered 12, builtin 12, map 12, assign 123, getOr 12, \n\
+        4 true true 12 12 12 3 7 3 true [0, 7, 4, 0] 7\n";
+    for (cc, r) in under_every_cc(text) {
+        assert_eq!(r.stdout, expected, "built by {cc}; stderr: {}", r.stderr);
+        assert_eq!(r.code, 0, "built by {cc}; stderr: {}", r.stderr);
+    }
+}
+
+/// An operand after a removal sees the array without the removed element, under every C
+/// compiler, so a reference rule R accepts can't outlive its element (DESIGN §9.6, §18
+/// test 146). An element written is checked when it's written, after the value has run.
+#[test]
+fn an_operand_after_a_removal_sees_it_under_every_c_compiler() {
+    let stops = [
+        (
+            "show(xs.pop(), xs[3]);",
+            "index 3 is out of range for length 3",
+        ),
+        (
+            "sum(xs.pop(), xs[0:4]);",
+            "slice 0:4 is out of range for length 3",
+        ),
+        (
+            "i64 v = xs[xs.pop()];",
+            "index 3 is out of range for length 3",
+        ),
+        (
+            "i64[:] s = xs[1:xs.pop() + 1];",
+            "slice 1:4 is out of range for length 3",
+        ),
+        (
+            "i64 v = xs.pop() + xs[3];",
+            "index 3 is out of range for length 3",
+        ),
+        ("xs[3] = xs.pop();", "index 3 is out of range for length 3"),
+        ("xs[3] += xs.pop();", "index 3 is out of range for length 3"),
+        (
+            "ps[3].x = ps.pop().x;",
+            "index 3 is out of range for length 3",
+        ),
+        (
+            "ps[3].x += ps.pop().x;",
+            "index 3 is out of range for length 3",
+        ),
+        // Of two operands that stop, the first one to run does.
+        (
+            "i64 v = xs[5] + ys[7];",
+            "index 5 is out of range for length 4",
+        ),
+        ("xs[9] = ys[8];", "index 8 is out of range for length 2"),
+        ("i64 v = 1 / zero + xs[9];", "division by zero"),
+    ];
+    for (stmt, message) in stops {
+        let text = format!(
+            r##"class Pt {{
+    i64 x;
+}}
+
+i64 zero = 0;
+
+void show(i64 removed, i64& kept) {{
+    println("removed ${{removed}}, kept ${{kept}}");
+}}
+
+void sum(i64 removed, i64[:] rest) {{
+    println("removed ${{removed}}, rest ${{rest}}");
+}}
+
+void main() {{
+    i64[..~] xs = [10, 20, 30, 3];
+    i64[..>] ys = [4, 5];
+    Pt[..~] ps = [new Pt(1), new Pt(2), new Pt(3), new Pt(4)];
+    {stmt}
+    println("no stop");
+}}
+"##
+        );
+        for (cc, r) in under_every_cc(&text) {
+            assert!(
+                r.code != 0 && r.stderr.contains(message),
+                "`{stmt}` built by {cc}: stdout {:?}, stderr {:?}",
+                r.stdout,
+                r.stderr
+            );
+        }
+    }
+    // A value read before the removal is the element as it was.
+    let text = body(
+        "    i64[..~] xs = [10, 20, 30, 3];\n    i64 v = xs[3] + xs.pop();\n    println(\"${v} ${xs}\");",
+    );
+    for (cc, r) in under_every_cc(&text) {
+        assert_eq!(
+            r.stdout, "6 [10, 20, 30]\n",
+            "built by {cc}; stderr: {}",
+            r.stderr
+        );
+    }
+}
+
+/// `&&`, `||` and `?:` still evaluate only what they choose, on every pass of a loop
+/// whose condition has operands in order (DESIGN §9.6, §18 test 147).
+#[test]
+fn short_circuits_evaluate_only_what_they_choose() {
+    let text = r##"i64 calls = 0;
+
+bool f() {
+    calls++;
+    return true;
+}
+
+i64 g(i64 v) {
+    calls += v;
+    return v;
+}
+
+bool show(i64 removed, i64& kept) {
+    println("removed ${removed}, kept ${kept}");
+    return true;
+}
+
+void main() {
+    bool a = false && f();
+    bool b = true || f();
+    i64 c = a ? g(10) : g(100);
+    println("${a} ${b} ${c} ${calls}");
+    i64[..~] xs = [1, 2, 3, 4, 5, 6, 7, 8];
+    while (xs.len > 5 && show(xs.pop(), xs[3])) {
+        calls++;
+    }
+    println("${xs} ${calls}");
+}
+"##;
+    let expected = "false true 100 100\nremoved 8, kept 4\nremoved 7, kept 4\nremoved 6, kept 4\n[1, 2, 3, 4, 5] 103\n";
+    for (cc, r) in under_every_cc(text) {
+        assert_eq!(r.stdout, expected, "built by {cc}; stderr: {}", r.stderr);
+    }
+}

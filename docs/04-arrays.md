@@ -838,6 +838,8 @@ example.zn:2: index 2 is out of range for length 2
 - **`^k` is bracket syntax**, not a value: it can't be stored or passed. A constant `a[^0]`
   is a compile error that says `a[^1]` is the last element.
 - **`%` and `|` work for writes too.** Both still fail on an empty array.
+- **`getOr` evaluates its fallback every time**, as any call evaluates its arguments, so
+  an expensive fallback is better computed only when `i` is out of range.
 - **In a counted loop, one test before the loop often stands for every check inside it**,
   so indexing in a loop such as `for (i64 i = 0; i < a.len; i++)` costs no check per
   element.

@@ -260,11 +260,15 @@ impl<'p, 'a> Gen<'p, 'a> {
         let recv = self.expr(base, &bt);
         let r = self.tmp("ir");
         let mut cargs = vec![format!("{}.p", r)];
+        // The receiver is held first, and the arguments run in order (DESIGN §9.6).
+        let mut kinds = vec![Operand::Fixed];
         for (a, p) in args.iter().zip(params) {
             self.borrow_arg = true;
             cargs.push(self.arg_code(&a.expr, p));
             self.borrow_arg = false;
+            kinds.push(self.operand(&a.expr));
         }
+        let pre = self.in_order(&mut cargs, &kinds);
         let m = &self.prog.classes[id].methods[i];
         let map = self.class_map(id, &iargs);
         let ret = settle(&m.ret.subst(&map));
@@ -274,10 +278,11 @@ impl<'p, 'a> Gen<'p, 'a> {
             cargs.insert(0, direct.clone().unwrap_or_else(|| "NULL".into()));
         }
         let mut code = format!(
-            "({{ {} {} = {}; {}.t->m{}({}); }})",
+            "({{ {} {} = {}; {}{}.t->m{}({}); }})",
             zi,
             r,
             recv,
+            pre,
             r,
             i,
             cargs.join(", ")

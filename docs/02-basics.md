@@ -2,8 +2,8 @@
 
 This chapter covers what every program uses: comments and names, literals, the number
 types and how values move between them, arithmetic and its three kinds of overflow, casts,
-floats, the methods and functions on numbers, `bool` and conditions, variables, operators,
-the statements that make up a function body, and `main`. Text has a chapter of its own,
+floats, the methods and functions on numbers, `bool` and conditions, variables, operators
+and the order they evaluate in, the statements that make up a function body, and `main`. Text has a chapter of its own,
 [Text](03-text.md), and so do arrays, [Arrays](04-arrays.md).
 
 Zinkite looks like Java, and most of this chapter will look familiar. What differs is
@@ -1037,6 +1037,56 @@ example.zn:3:20: error: `&` needs integers or two bools, and this is bool
 - **There is no `+` on strings**: text is built with `${...}` ([Text](03-text.md)).
 - **An expression statement has to do something**: an assignment, `++` or `--`, a call, or
   an array operator. `x + 1;` is an error that says its value isn't used.
+
+## Evaluation order
+
+Operands are evaluated left to right, as in Java, each completely before the next starts:
+
+- **A call** evaluates the object it's called on, then its arguments in order, then calls.
+  An object that's a variable is passed by reference, so the method sees it as it is when
+  the call runs.
+- **An operator** evaluates its left operand, then its right. `&&`, `||` and `? :` still
+  skip what they don't choose.
+- **An assignment** `p = v` finds the place first (the array, then the index), then
+  evaluates `v`, and only then checks the index and writes. A compound assignment `p += v`
+  reads the place before `v`, and checks the index again when it writes.
+
+```java
+i64 n = 0;
+
+i64 next() {
+    n++;
+    return n;
+}
+
+i64 pair(i64 a, i64 b) {
+    return a * 10 + b;
+}
+
+void main() {
+    println("${pair(next(), next())} ${next() * 10 + next()}");
+    i64[..>] xs = [0, 0, 0];
+    n = 0;
+    xs[next()] = next();
+    println("${xs}");
+    i64[..~] ys = [10, 20, 30, 40];
+    i64 v = ys[3] + ys.pop();
+    println("${v} ${ys}");
+}
+```
+
+```output
+12 34
+[0, 2, 0]
+80 [10, 20, 30]
+```
+
+- **The order is the same whatever C compiler builds the program**, and at every
+  optimization level.
+- **An operand after a removal sees the array without the removed element.** With four
+  elements, `show(xs.pop(), xs[3])` and `xs[3] = xs.pop();` stop: after the pop, index 3
+  is out of range. Rule R's check of references assumes this order
+  ([Memory](05-memory.md#rule-r-removals)).
 
 ## Statements
 
