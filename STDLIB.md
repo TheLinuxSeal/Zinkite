@@ -866,6 +866,26 @@ for (Conn& c : conns) { ... }            // live slots only
   - Layout: entries are appended to an array that only grows, as in `hashmap`, and a B-tree of their indexes lives in a pool. So entries never move, and references survive inserts.
 - **`bitset`**: grows to fit the largest index.
   - Methods: `set(i)`, `unset(i)`, `has(i)`, `count()`, `and(other)`, `or(other)`, and for-each over the set bits.
+- **`Ragged<T>`** (Proposed 2026-12-02): an array of arrays of `T`, each its own length, such as owned strings or big integers. An array of growable arrays isn't possible, since a growable array needs a data stack of its own, and a `T[.]` element makes the array variable-size, which only grows at its end, loops and clears (REFERENCES §6, V3). `Ragged<T>` keeps every element's contents in one buffer, and a small fixed-size slot per element:
+  ```
+  class RaggedSlot {
+      i64 start;      // where its contents begin in `items`
+      i64 len;
+      u8 tag;         // the user's: BigIntArray keeps a sign here
+  }
+
+  root Ragged<T> {
+      T[..>] items;           // every element's contents, end to end
+      RaggedSlot[..>] slots;  // one per element: fixed-size, so indexed, sorted and removed freely
+      i64 garbage;            // contents no slot uses any more
+  }
+  ```
+  - Methods: `push(T[:] x)`, `get(i)` (a read-only `T[:]` view, nothing copied), `set(i, T[:] x)`, `remove(i)`, `len`, `tag(i)` and `setTag(i, u8)`, `sort(less)` and `sortBy(key)`, which compare elements' views and move only their slots, and for-each over the views.
+  - **`set` writes in place** when the new contents fit the old space, and otherwise appends them and points the slot there, leaving the old space as garbage. `remove` leaves its contents as garbage too.
+  - **When garbage passes half of `items`, it's compacted**: the live contents are copied to a new buffer, in slot order. So every operation is amortized O(1), and memory stays within twice what's live.
+  - **Views stay valid while `items` only grows**, as a data stack never moves. A `set` or `remove` that may compact is a removal from `items` under rule R, so a view from `get` can't be used after one; the checker enforces it with no rules of its own.
+  - **Sorting moves only the slots**: a million elements of any size are sorted by moving a million 17-byte slots.
+  - `Ragged<u8>` is an array of owned strings; `BigIntArray` (§10.4) is a `Ragged<u64>` with signs in its tags.
 
 ---
 
@@ -1531,9 +1551,26 @@ for (Worker& w : pool) { w.join(); }
 - **The program ending writes out every thread's Files**, whichever thread ends it, as a failure nothing read in a worker does. Workers still running are stopped with it, so a write one was making may be cut short: join them first.
 - **Later**: variable-size values through queues, and workers that read the parent's arrays in place for kernels over one large array (DESIGN §17).
 
-### 10.4 Big integers: `zink.bigint`
-- **`BigInt` is variable-size**, with its digits inline, so it follows rule V. Each result is a new value, built in place: `BigInt c = a.plus(b);`.
-- **It has parsing and formatting**, and reads JSON numbers beyond `i64` through `Value.text()`.
+### 10.4 Big integers: `zink.bigint` (Proposed 2026-12-02)
+Integers of any size, as long as memory allows: a data stack reserves 8 GB, room for billions of digits.
+
+**Representation**: a sign and a magnitude, the magnitude as `u64` limbs, least significant first, with no zero limbs at the top, so each number has one representation; zero has no limbs. `12345678901234567890123` is `+` and `[0x42B64E76714244CB, 0x29D]`.
+- **Least significant first**, because a number grows at its most significant end, and an array grows cheaply only at its end: a carry out of the top is a push. Most significant first, every new top limb would shift the whole number.
+- **64-bit limbs**, not bytes: each step of a loop handles 64 bits instead of 8, so adding and comparing take 8 times fewer steps, and schoolbook multiplication, quadratic in the number of limbs, 64 times fewer. C multiplies two `u64`s exactly into a `u128`, one instruction. GMP, Python and Java store theirs alike.
+- **Sign and magnitude**, not two's complement: negating is flipping the sign, and the magnitude is what the arithmetic loops work on.
+
+**Values**:
+- **A local owns its digits, which grow in place**: `x += y` and `x *= 2` extend `x`. A temporary in `a + b * c` lives on the scratch stack to the end of its statement, as interpolated text does.
+- **In a collection, a big integer is variable-size**, so an array of them only grows at its end, loops and clears (rule V). **`BigIntArray`**, a `Ragged<u64>` (§7.6) with each sign in its slot's tag, is the array to index, sort, change and remove from: `a[i]` is a read-only view, usable wherever a big integer is read, and sorting moves only the slots.
+
+**Operations**: `+`, `-`, `*`, `/` and `%` (truncating, as on the integer types), comparisons, `abs`, `pow`, `isqrt`, `gcd`, `modPow`, shifts and bitwise operators on the two's-complement value; `math.fibonacci`, `factorial` and `choose` give big integers when asked for one. Dividing by zero fails with `DOMAIN`, as `/` does.
+- **Conversions**: parsing and formatting in decimal and hex (`INVALID` for text that isn't a number); to and from every integer type, the narrowing ones failing with `RANGE`; to `f64`, rounded. JSON numbers beyond `i64` are read through `Value.text()`.
+- **Algorithms**: schoolbook multiplication, Knuth's long division, and decimal conversion by repeated division, all quadratic, which is fine to tens of thousands of digits. Karatsuba multiplication and divide-and-conquer conversion can come later without changing the representation.
+- **The inner loops are C in the runtime**, as the integer functions' are, and every operation is checked against Python's integers, which are exact.
+
+**Open (§11)**: whether big integers are a built-in type, `bigint`, with operators, or a library class with methods.
+- **Built in**, as `i128` and `string` are: `bigint x = math.factorial(1000) / 7 + 1;`, with literals of any length. It isn't operator overloading, since no class of a program's gets operators, as DESIGN §17 proposes for vector types. It needs the compiler to treat `bigint` as a value whose size varies inside expressions, as it does strings. Recommended: a type that exists to do arithmetic is hard to use without operators.
+- **A library class**: `BigInt c = a.plus(b.times(c));`. No compiler work, and every expression becomes a chain of calls.
 
 ### 10.5 Tests: `zink.test`
 ```
@@ -1670,6 +1707,7 @@ while (running) {
 - **Reading into classes**: filling a class from a tree by field name, and writing one out, need compile-time access to fields. That could be a restricted, compile-time-only reflection, or generated methods like Rust's `derive`.
 
 **Library design**
+- **Big integers: a built-in `bigint` with operators, or a `BigInt` class with methods** (§10.4).
 - **Scratch space for `stableSort` and `radixSort`**: n/2 and n elements on a scratch data stack. In-place versions avoid it, at some cost in speed.
 - **The `Args` option limit** of 64, and whether to check option names at compile time when they are literals.
 - **Sorted walks**: `fs.walk` returns entries in directory order. Sorting each directory's names needs more buffer space.
