@@ -389,10 +389,12 @@ zink config template game.zt                 // prints the compiled template, to
 zink config compile game.zc                  // writes the compiled data beside it
 zink config compile game.zc -o out.zcd       // or where -o says
 zink config compile --template game.zt game.zc
+zink config check game.zc other.zc           // compiles them as compile does, and writes nothing
 zink config show game.zcd --template game.zt // prints compiled data as a config, to read it
 ```
 
 - **`compile` finds the template's source** from the config's `template` line, or `--template`, and makes its compiled template with `config.compileTemplate`, then the data with `config.compile`: the two calls a program makes, in one command. It prints the errors they appended, and exits with 1 when there are any.
+- **`check` compiles each config as `compile` does, and writes nothing**, for an editor or a CI job to run. It says `checked game.zc with no errors`, or prints the errors, and with several configs how many had errors.
 - **`show` decodes compiled data** and prints it back as a config, since raw bits can't be read otherwise, with every setting assigned. Compiling what it prints against the same template gives the same bytes.
 - **Exit status**: 0, 1 when a template or config has errors or a file can't be read or written, 2 for a command written wrongly.
 - **The command is a Zinkite program built into `zink`**, which uses `zink.config` as any program can. The first time it runs, it's compiled into `zink`'s cache, as `zink run` compiles a program, which takes a few seconds; after that it starts in well under a tenth of one. A rebuilt `zink` compiles it again.

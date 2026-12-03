@@ -12,6 +12,8 @@ void usage() {
     errprintln("  zink config compile CONFIG [-o OUT] [--template TEMPLATE]");
     errprintln("                                                   compile a config, against the template its `template` line names,");
     errprintln("                                                   to OUT, or beside it: game.zc to game.zcd");
+    errprintln("  zink config check CONFIG... [--template TEMPLATE]");
+    errprintln("                                                   compile configs as `compile` does, and write nothing");
     errprintln("  zink config show DATA --template TEMPLATE       print compiled data as a config");
 }
 
@@ -70,14 +72,82 @@ void main(string[.] args) {
         }
         return ## compile(file, template, out);
     }
+    if (command == "check") {
+        u8[..>] template = [];
+        string[..>] files = [];
+        i64 i = 1;
+        while (i < args.len) {
+            if (args[i] == "--template") {
+                if (i + 1 >= args.len) {
+                    errprintln("zink config: `--template` needs a path after it");
+                    return #2;
+                }
+                template.append(args[i + 1]);
+                i += 2;
+                continue;
+            }
+            if (args[i].startsWith("-")) {
+                usage();
+                return #2;
+            }
+            files +> args[i];
+            i++;
+        }
+        if (files.len == 0) {
+            usage();
+            return #2;
+        }
+        i64 failed = 0;
+        for (string f : files) {
+            u8[..>] data = [];
+            u8 st = @build(f, template, data);
+            if (st != 0) {
+                failed++;
+            }
+        }
+        if (failed > 0) {
+            if (files.len > 1) {
+                errprintln("${failed} of ${files.len} configs ${failed == 1 ? "has" : "have"} errors");
+            }
+            return #1;
+        }
+        if (files.len == 1) {
+            errprintln("checked ${files[0]} with no errors");
+        } else {
+            errprintln("checked ${files.len} configs with no errors");
+        }
+        return;
+    }
     errprintln("zink config: unknown command `${command}`");
     usage();
     return #2;
 }
 
-// A config into compiled data, against its template: the one --template names, or the one its
-// `template` line does, relative to the config.
+// A config into compiled data, written to OUT, or beside the config.
 void compile(string file, string templateArg, string outArg) {
+    u8[..>] data = [];
+    u8 st = @build(file, templateArg, data);
+    if (st != 0) {
+        return #st;
+    }
+    u8[..>] out = [];
+    if (outArg.len > 0) {
+        out.append(outArg);
+    } else if (file.endsWith(".zc")) {
+        out.append("${file}d");
+    } else {
+        out.append("${file}.zcd");
+    }
+    u8 wr = @File.writeAll(out, data);
+    if (wr != 0) {
+        errprintln("zink config: can't write ${out}: ${status.message(wr)}");
+        return #1;
+    }
+}
+
+// A config compiled, into data, against its template: the one --template names, or the one
+// its `template` line does, relative to the config. Its errors are printed.
+void build(string file, string templateArg, u8[..>]& data) {
     u8[..>] template = [];
     if (templateArg.len > 0) {
         template.append(templateArg);
@@ -95,23 +165,9 @@ void compile(string file, string templateArg, string outArg) {
         errprint(errors);
         return #1;
     }
-    u8[..>] data = [];
     u8 st = @config.compile(file, tpl, data, errors);
     if (st != 0) {
         errprint(errors);
-        return #1;
-    }
-    u8[..>] out = [];
-    if (outArg.len > 0) {
-        out.append(outArg);
-    } else if (file.endsWith(".zc")) {
-        out.append("${file}d");
-    } else {
-        out.append("${file}.zcd");
-    }
-    u8 wr = @File.writeAll(out, data);
-    if (wr != 0) {
-        errprintln("zink config: can't write ${out}: ${status.message(wr)}");
         return #1;
     }
 }

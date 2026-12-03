@@ -8960,9 +8960,9 @@ void main() {
 }
 
 /// `zink config` (CONFIG.md §7.2), run as a user runs it: `template` prints the compiled
-/// template, `compile` finds the template through the config's `template` line and writes the
-/// data beside the config, `show` prints the data as a config, which compiles to the same
-/// bytes, and errors go to stderr with exit status 1.
+/// template, `check` compiles configs and writes nothing, `compile` finds the template through
+/// the config's `template` line and writes the data beside the config, `show` prints the data
+/// as a config, which compiles to the same bytes, and errors go to stderr with exit status 1.
 #[test]
 fn zink_config_command() {
     use std::process::Command;
@@ -8999,6 +8999,20 @@ fn zink_config_command() {
         &printed[16..],
         "m$join=\"string(string a,string b){return\\\"\\${a}\\${b}\\\";}\";Imax_mem_mb;oprofiles>osmall,max>Brender_distance;Bgraphics_level=0<osmall>tname=\"Profile Small\"\n"
     );
+    let ok = zink(&["check", "game.zc"]);
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&ok.stderr),
+        "checked game.zc with no errors\n"
+    );
+    assert!(!dir.join("game.zcd").exists());
+    let two = zink(&["check", "game.zc", "bad.zc", "--template", "game.zt"]);
+    assert_eq!(two.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&two.stderr).ends_with("1 of 2 configs has errors\n"));
     let c = zink(&["compile", "game.zc"]);
     assert!(c.status.success(), "{}", String::from_utf8_lossy(&c.stderr));
     let data = std::fs::read(dir.join("game.zcd")).unwrap();
