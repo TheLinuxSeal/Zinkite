@@ -209,6 +209,28 @@ pub fn math_fn(name: &str) -> Vec<Sig> {
                 .generic(vec![tp("#T", Int)])
                 .fails(),
         ],
+        // RANGE when the result doesn't fit T; INVALID for a negative n. nextPrime: RANGE when
+        // no prime above n fits.
+        "fibonacci" | "factorial" | "nextPrime" => vec![
+            Sig::new(name, vec![t()], t())
+                .generic(vec![tp("#T", Int)])
+                .fails(),
+        ],
+        // choose: INVALID for a negative n or k, 0 for k > n. floorDiv, ceilDiv, floorMod:
+        // DOMAIN for b == 0, as `/` gives; RANGE for T.MIN divided by -1.
+        "choose" | "floorDiv" | "ceilDiv" | "floorMod" => vec![
+            Sig::new(name, vec![t(), t()], t())
+                .generic(vec![tp("#T", Int)])
+                .fails(),
+        ],
+        // b^e mod m, in 0..m; INVALID for m < 1 or e < 0.
+        "modPow" => vec![
+            Sig::new(name, vec![t(), t(), t()], t())
+                .generic(vec![tp("#T", Int)])
+                .fails(),
+        ],
+        // Exact below 2^64, with Baillie-PSW above; false below 2.
+        "isPrime" => vec![Sig::new(name, vec![t()], Ty::bool()).generic(vec![tp("#T", Int)])],
         // Ascending, repeated; INVALID below 1. Room for 128, the most a u128 has, until the
         // call is resolved and `sized_by_width` fits it to T.
         "primeFactors" => vec![

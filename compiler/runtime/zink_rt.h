@@ -1682,6 +1682,94 @@ static ZR_UNUSED int zr_prime_factors(zr_u128 n, zr_u128 *f) {
     return k;
 }
 
+/* math.fibonacci, factorial, choose, isPrime, nextPrime and modPow (STDLIB §8.1), exact on
+ * 128 bits: RANGE (34) when the result passes `most`, the type's largest value. */
+static ZR_UNUSED uint8_t zr_fib128(zr_u128 n, zr_u128 most, zr_u128 *out) {
+    zr_u128 a = 0, b = 1; /* F(i), F(i + 1) */
+    for (zr_u128 i = 0; i < n; i++) {
+        zr_u128 next;
+        int over = __builtin_add_overflow(a, b, &next);
+        a = b;
+        if (a > most) return 34;
+        if (i + 1 < n) {
+            if (over) return 34;
+            b = next;
+        }
+    }
+    *out = a;
+    return 0;
+}
+
+static ZR_UNUSED uint8_t zr_factorial128(zr_u128 n, zr_u128 most, zr_u128 *out) {
+    zr_u128 r = 1;
+    for (zr_u128 i = 2; i <= n; i++)
+        if (__builtin_mul_overflow(r, i, &r) || r > most) return 34;
+    *out = r;
+    return 0;
+}
+
+/* C(n, k), never past the result on the way: C(n, i + 1) = C(n, i) * (n - i) / (i + 1),
+ * with the common factor of C(n, i) and i + 1 divided out first, so what's left of i + 1
+ * divides n - i. */
+static ZR_UNUSED uint8_t zr_choose128(zr_u128 n, zr_u128 k, zr_u128 most, zr_u128 *out) {
+    if (k > n) {
+        *out = 0;
+        return 0;
+    }
+    if (k > n - k) k = n - k;
+    zr_u128 r = 1;
+    for (zr_u128 i = 0; i < k; i++) {
+        zr_u128 d = i + 1, g = zr_gcd128(r, d);
+        if (__builtin_mul_overflow(r / g, (n - i) / (d / g), &r) || r > most) return 34;
+    }
+    *out = r;
+    return 0;
+}
+
+static ZR_UNUSED int zr_is_prime128(zr_u128 n) {
+    if (n < 4) return n >= 2;
+    if (!(n & 1)) return 0;
+    for (zr_u128 p = 3; p < 1000; p += 2) {
+        if (n == p) return 1;
+        if (n % p == 0) return 0;
+    }
+    return zr_bpsw(n);
+}
+
+static ZR_UNUSED uint8_t zr_next_prime128(zr_u128 n, zr_u128 most, zr_u128 *out) {
+    zr_u128 c = n < 2 ? 2 : n + 1;
+    if (c == 0) return 34;
+    while (!zr_is_prime128(c)) {
+        if (++c == 0) return 34;
+    }
+    if (c > most) return 34;
+    *out = c;
+    return 0;
+}
+
+/* a * b mod m, for a, b < m: one multiply below 2^64, doubling and adding above. */
+static ZR_UNUSED zr_u128 zr_mulmod128(zr_u128 a, zr_u128 b, zr_u128 m) {
+    if (m >> 64 == 0) return a * b % m;
+    zr_u128 r = 0;
+    while (b) {
+        if (b & 1) r = zr_addmod(r, a, m);
+        a = zr_addmod(a, a, m);
+        b >>= 1;
+    }
+    return r;
+}
+
+/* b^e mod m, for b < m and m >= 1. */
+static ZR_UNUSED zr_u128 zr_modpow128(zr_u128 b, zr_u128 e, zr_u128 m) {
+    zr_u128 r = 1 % m;
+    while (e) {
+        if (e & 1) r = zr_mulmod128(r, b, m);
+        b = zr_mulmod128(b, b, m);
+        e >>= 1;
+    }
+    return r;
+}
+
 /* A float's bits and back, for zink.config's compiled data (CONFIG.md §7.4). */
 static ZR_UNUSED uint64_t zr_f64_bits(double x) { uint64_t u; memcpy(&u, &x, 8); return u; }
 static ZR_UNUSED double zr_f64_of_bits(uint64_t u) { double x; memcpy(&x, &u, 8); return x; }

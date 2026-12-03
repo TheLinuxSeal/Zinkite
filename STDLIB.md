@@ -887,12 +887,23 @@ math.PI, math.TAU, math.E
 <T implements int> T math.ipow(T base, i64 exp)         // RANGE when the result doesn't fit; INVALID for exp < 0
 <T implements int> T math.isqrt(T x)                    // the largest r with r * r <= x; INVALID for x < 0
 <T implements int> T[..~B] math.primeFactors(T n)       // ascending, repeated: 360 gives [2, 2, 2, 3, 3, 5]; INVALID for n < 1
+<T implements int> T math.fibonacci(T n)                // F(n): RANGE past T; INVALID for n < 0
+<T implements int> T math.factorial(T n)                // n!: RANGE past T; INVALID for n < 0
+<T implements int> T math.choose(T n, T k)              // C(n, k), 0 for k > n: RANGE past T; INVALID for a negative n or k
+<T implements int> bool math.isPrime(T n)               // false below 2
+<T implements int> T math.nextPrime(T n)                // the smallest prime above n: RANGE when none fits T
+<T implements int> T math.modPow(T b, T e, T m)         // b^e mod m, in 0..m - 1: INVALID for m < 1 or e < 0
+<T implements int> T math.floorDiv(T a, T b)            // a / b rounded down: DOMAIN for b == 0, RANGE for T.MIN / -1
+<T implements int> T math.ceilDiv(T a, T b)             // a / b rounded up: the same
+<T implements int> T math.floorMod(T a, T b)            // a - b * floorDiv(a, b), with b's sign: DOMAIN for b == 0
 i64 math.roundToI64(f64 x)          // RANGE for NaN, infinities and values outside i64
 ```
 
 - **The float functions are generic over `f32` and `f64`**, not overloaded: `<F implements float> F math.sqrt(F x)`.
 - **They follow IEEE 754 and never stop the program**: `math.sqrt(-1.0)` is NaN.
 - **`primeFactors` finds the factors of any integer type.** Small primes go by trial division, the rest by Brent's form of Pollard's rho, and each factor is tested with Baillie-PSW, which is exact below 2^64 and has no known counterexample above. A perfect power is taken apart directly. For a 64-bit type it takes a few milliseconds at most. For `i128` and `u128` the time grows with the square root of the second-largest prime factor: a 54-bit prime times a 65-bit one took 12 seconds, and two primes near 2^64 would take minutes. The result has a slot for each of T's bits, `B` above: an `i64[..~64]` for an `i64`, a `u8[..~8]` for a `u8`, more than any of its values has factors (2^63 has 63). In a generic body it's sized for the widest type the bound allows: `[..~128]` under `int`, `[..~32]` under `bits32 & int` (DESIGN §10.1). `hex()` sizes its text by its receiver the same way. `1` gives none.
+- **`isPrime` and `nextPrime` use `primeFactors`'s test**: exact below 2^64, Baillie-PSW above. `choose` never computes anything past its result on the way, so `choose((u128) 130, 65)` works. `modPow` multiplies modulo `m` in 128 bits for every type.
+- **`floorDiv`, `ceilDiv` and `floorMod` round down or up where `/` and `%` round toward zero**: `-7 / 2` is -3 and `-7 % 3` is -1, but `floorDiv(-7, 2)` is -4 and `floorMod(-7, 3)` is 2, as Python's `//` and `%` give. Grid coordinates and indexes that wrap around need these.
 - **The integer functions are exact** for every integer type, `i128` and `u128` included. `gcd` and `lcm` are never negative, `gcd(0, 0)` and `lcm(0, x)` are 0, and `ipow(x, 0)` is 1. A result the type can't hold fails with `RANGE`, as `+#` does, rather than wrap. There is no power operator: `**` would need `#` and `|` forms, and a wrapping power is rarely what anyone wants (DESIGN §9.2).
 
 Bit operations, as methods on every integer type:

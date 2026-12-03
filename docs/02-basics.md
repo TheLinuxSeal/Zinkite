@@ -830,6 +830,46 @@ RANGE RANGE INVALID
   operators, and a power that wraps is rarely what anyone wants. Floats use
   `math.pow(x, y)`, and integers `math.ipow(b, n)`.
 
+The rest are exact in the same way: numbers of combinatorics, primes, powers modulo a
+number, and division that rounds down or up:
+
+```java
+void main() {
+    println("${math.fibonacci(10)} ${math.factorial(5)} ${math.choose(5, 2)} ${math.choose(10, 11)}");
+    println("${math.isPrime(97)} ${math.isPrime(561)} ${math.nextPrime(100)} ${math.modPow(2, 10, 1000)}");
+    println("${math.floorDiv(-7, 2)} ${math.ceilDiv(-7, 2)} ${math.floorMod(-7, 3)}, where ${-7 / 2} ${-7 % 3}");
+    i64 f @tooBig = math.factorial(21);
+    u8 p @none = math.nextPrime((u8) 251);
+    i64 q @zero = math.floorMod(5, 0);
+    println("${status.name(tooBig)} ${status.name(none)} ${status.name(zero)}");
+}
+```
+
+```output
+55 120 10 0
+true false 101 24
+-4 -3 2, where -3 -1
+RANGE RANGE DOMAIN
+```
+
+- **`math.fibonacci(n)` and `math.factorial(n)`** fail with `RANGE` past what the type
+  holds: an `i64` holds up to F(92) and 20!, a `u128` F(186) and 34!. A negative `n` fails
+  with `INVALID`.
+- **`math.choose(n, k)`**, the number of ways to choose `k` of `n`, is 0 when `k > n`. It
+  never computes anything larger than its result on the way, so `math.choose((u128) 130,
+  65)` works though `130!` doesn't fit.
+- **`math.isPrime(n)`** is false below 2; **`math.nextPrime(n)`** is the smallest prime
+  above `n`, and fails with `RANGE` when none fits the type: the next prime after 251 is
+  257, past a `u8`. Both use `primeFactors`'s test, exact below 2^64.
+- **`math.modPow(b, e, m)`** is `b` to the power `e`, modulo `m`, in `0` to `m - 1`, exact
+  for every type up to `u128`. A negative `b` is taken modulo `m` first. An `m` below 1 or
+  a negative `e` fails with `INVALID`.
+- **`math.floorDiv`, `math.ceilDiv` and `math.floorMod` round down or up**, where `/` and
+  `%` round toward zero: `-7 / 2` is -3, but `math.floorDiv(-7, 2)` is -4, and
+  `math.floorMod(-7, 3)` is 2, the sign of the divisor's, as Python's `%` gives. That's what
+  grid coordinates and indexes that wrap around need. A divisor of 0 fails with `DOMAIN`, as
+  `/` does, and `T.MIN` divided by -1 with `RANGE`.
+
 ## `bool` and conditions
 
 A condition, in `if`, `while`, `do`, the condition of `for` and `?:`, and an operand of `!`,

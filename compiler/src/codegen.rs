@@ -3991,11 +3991,89 @@ impl<'p, 'a> Gen<'p, 'a> {
                     mag("_a")
                 )
             }
-            _ => {
+            "isqrt" => {
                 let neg = if sgn { "_a < 0" } else { "0" };
                 format!(
                     "if ({neg}) _r.s = 22; else _r.v = ({tc})zr_isqrt128({});",
                     mag("_a")
+                )
+            }
+            "fibonacci" | "factorial" => {
+                let neg = if sgn { "_a < 0" } else { "0" };
+                let f = if name == "fibonacci" {
+                    "zr_fib128"
+                } else {
+                    "zr_factorial128"
+                };
+                format!(
+                    "if ({neg}) _r.s = 22; else {{ zr_u128 _m = 0; _r.s = {f}((zr_u128)_a, {most}, &_m); if (!_r.s) _r.v = ({tc})_m; }}"
+                )
+            }
+            "nextPrime" => {
+                // Below 2, the next prime is 2.
+                let low = if sgn {
+                    "_a < 2 ? (zr_u128)0"
+                } else {
+                    "(zr_u128)"
+                };
+                let arg = if sgn {
+                    format!("{low} : (zr_u128)_a")
+                } else {
+                    format!("{low}_a")
+                };
+                format!(
+                    "zr_u128 _m = 0; _r.s = zr_next_prime128({arg}, {most}, &_m); if (!_r.s) _r.v = ({tc})_m;"
+                )
+            }
+            "choose" => {
+                let neg = if sgn { "_a < 0 || _b < 0" } else { "0" };
+                format!(
+                    "if ({neg}) _r.s = 22; else {{ zr_u128 _m = 0; _r.s = zr_choose128((zr_u128)_a, (zr_u128)_b, {most}, &_m); if (!_r.s) _r.v = ({tc})_m; }}"
+                )
+            }
+            // Rounding toward negative infinity, or toward positive, where `/` truncates.
+            "floorDiv" | "ceilDiv" | "floorMod" => {
+                let (lo, _) = min_max(p);
+                let edge = if sgn {
+                    format!(
+                        "else if (_a == ({tc})({lo}) && _b == -1) {{ {} }} ",
+                        if name == "floorMod" {
+                            "_r.v = 0;"
+                        } else {
+                            "_r.s = 34;"
+                        }
+                    )
+                } else {
+                    String::new()
+                };
+                let adjust = match (name, sgn) {
+                    ("floorDiv", true) => {
+                        "if (_rem != 0 && ((_rem < 0) != (_b < 0))) _q--; _r.v = _q;"
+                    }
+                    ("ceilDiv", true) => {
+                        "if (_rem != 0 && ((_rem < 0) == (_b < 0))) _q++; _r.v = _q;"
+                    }
+                    ("floorMod", true) => {
+                        "if (_rem != 0 && ((_rem < 0) != (_b < 0))) _rem += _b; _r.v = _rem;"
+                    }
+                    ("floorDiv", false) => "_r.v = _q;",
+                    ("ceilDiv", false) => "_r.v = _q + (_rem != 0);",
+                    _ => "_r.v = _rem;",
+                };
+                format!(
+                    "if (_b == 0) _r.s = 33; {edge}else {{ {tc} _q = _a / _b, _rem = _a % _b; {adjust} }}"
+                )
+            }
+            // modPow: a negative base is taken modulo m first, so the result is in 0..m.
+            _ => {
+                let bad = if sgn { "_c < 1 || _b < 0" } else { "_c < 1" };
+                let base = if sgn {
+                    "zr_i128 _x = (zr_i128)_a % (zr_i128)_c; if (_x < 0) _x += (zr_i128)_c; zr_u128 _base = (zr_u128)_x;"
+                } else {
+                    "zr_u128 _base = (zr_u128)_a % (zr_u128)_c;"
+                };
+                format!(
+                    "if ({bad}) _r.s = 22; else {{ {base} _r.v = ({tc})zr_modpow128(_base, (zr_u128)_b, (zr_u128)_c); }}"
                 )
             }
         };
@@ -4005,8 +4083,13 @@ impl<'p, 'a> Gen<'p, 'a> {
         } else {
             String::new()
         };
+        let c = if vs.len() > 2 {
+            format!("{} _c = {}; ", tc, vs[2])
+        } else {
+            String::new()
+        };
         format!(
-            "({{ {tc} _a = {}; {b}{rt} _r = {{0, 0}}; {body} _r; }})",
+            "({{ {tc} _a = {}; {b}{c}{rt} _r = {{0, 0}}; {body} _r; }})",
             vs[0]
         )
     }
@@ -6083,7 +6166,31 @@ impl<'p, 'a> Gen<'p, 'a> {
                 let vs: Vec<String> = (0..args.len()).map(|k| arg(self, k)).collect();
                 let f32 = ret == Ty::Prim(Prim::F32);
                 let cname = if f32 { format!("{}f", fname) } else { fname };
-                if matches!(name, "gcd" | "lcm" | "ipow" | "isqrt" | "primeFactors") {
+                if name == "isPrime" {
+                    return ok(
+                        format!(
+                            "({{ __typeof__({}) _a = {}; _a < 2 ? false : (bool)zr_is_prime128((zr_u128)_a); }})",
+                            vs[0], vs[0]
+                        ),
+                        ret,
+                    );
+                }
+                if matches!(
+                    name,
+                    "gcd"
+                        | "lcm"
+                        | "ipow"
+                        | "isqrt"
+                        | "primeFactors"
+                        | "fibonacci"
+                        | "factorial"
+                        | "nextPrime"
+                        | "choose"
+                        | "floorDiv"
+                        | "ceilDiv"
+                        | "floorMod"
+                        | "modPow"
+                ) {
                     let p = match settle(&ret) {
                         Ty::Prim(p) => p,
                         Ty::Array(e, _) if matches!(*e, Ty::Prim(_)) => match *e {

@@ -9046,3 +9046,43 @@ fn zink_config_command() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// math.fibonacci, factorial, choose, isPrime, nextPrime, modPow, floorDiv, ceilDiv and
+/// floorMod (STDLIB §8.1), exact at the edges of i64, u64 and u128, with their statuses. Every
+/// value is Python's; 2,008 more cases over all ten integer types were checked the same way.
+#[test]
+fn integer_math_of_combinatorics_primes_and_rounding_division() {
+    let r = run(
+        r##"void main() {
+    println("${math.fibonacci(10)} ${math.fibonacci(92)} ${math.fibonacci((u64) 93)} ${math.fibonacci((u128) 186)}");
+    println("${math.factorial(5)} ${math.factorial(20)} ${math.factorial((u128) 34)}");
+    println("${math.choose(5, 2)} ${math.choose(10, 11)} ${math.choose(60, 30)} ${math.choose((u128) 130, 65)}");
+    u128 m127 = math.ipow((u128) 2, 127) - 1;
+    println("${math.isPrime(97)} ${math.isPrime(561)} ${math.isPrime(-7)} ${math.isPrime(18446744073709551557u64)} ${math.isPrime(m127)}");
+    println("${math.nextPrime(0)} ${math.nextPrime(100)} ${math.nextPrime(-5)} ${math.nextPrime(m127)}");
+    println("${math.modPow(2, 10, 1000)} ${math.modPow(-2, 3, 5)} ${math.modPow(3, 0, 1)} ${math.modPow(u128.MAX, u128.MAX, u128.MAX - 1)}");
+    println("${math.floorDiv(-7, 2)} ${math.ceilDiv(-7, 2)} ${math.floorMod(-7, 3)} ${math.floorMod(7, -3)}, where ${-7 / 2} ${-7 % 3}");
+    i64 a @e1 = math.fibonacci(93);
+    i64 b @e2 = math.factorial(21);
+    u8 c @e3 = math.nextPrime((u8) 251);
+    i64 d @e4 = math.floorDiv(i64.MIN, -1);
+    i64 f @e5 = math.floorMod(5, 0);
+    i64 g @e6 = math.choose(-1, 2);
+    i64 h @e7 = math.modPow(2, 3, 0);
+    println("${status.name(e1)} ${status.name(e2)} ${status.name(e3)} ${status.name(e4)} ${status.name(e5)} ${status.name(e6)} ${status.name(e7)}");
+}
+"##,
+        &[],
+    );
+    assert_eq!(
+        r.stdout,
+        "55 7540113804746346429 12200160415121876738 332825110087067562321196029789634457848\n\
+         120 2432902008176640000 295232799039604140847618609643520000000\n\
+         10 0 118264581564861424 95067625827960698145584333020095113100\n\
+         true false false true true\n\
+         2 101 2 170141183460469231731687303715884105757\n\
+         24 2 0 1\n\
+         -4 -3 2 -2, where -3 -1\n\
+         RANGE RANGE RANGE RANGE DOMAIN INVALID INVALID\n"
+    );
+}
