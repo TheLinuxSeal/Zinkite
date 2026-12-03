@@ -109,6 +109,78 @@ A test for whichever fix is chosen: the program above, built with
 `-fsanitize=undefined`, should run clean, as the tests in `compiler/tests/run.rs` do for
 records' arrays of numbers (`packed_fields_and_record_arrays_have_no_misaligned_access`).
 
+## Arguments run in the C compiler's order, so a reference can outlive a removal
+
+*Found 2026-12-02, while testing `BigIntArray`. A stale reference, which rule R exists to
+rule out; it happens when zink compiles with GCC, and not with Clang, which it prefers.*
+
+```java
+void show(i64 removed, i64& kept) {
+    println("removed ${removed}, kept ${kept}");
+}
+
+void main() {
+    i64[..~] xs = [10, 20, 30, 40];
+    show(xs.pop(), xs[3]);
+    println("${xs}");
+}
+```
+
+The checker accepts it. Built with Clang, as `zink run` does when Clang is installed, it
+stops, as it should:
+
+```
+example.zn:7: index 3 is out of range for length 3
+```
+
+Built with GCC (`CC=gcc zink run example.zn`), it runs, and reads the element the pop
+removed:
+
+```
+removed 40, kept 40
+[10, 20, 30]
+```
+
+**What happens.** Zinkite doesn't say in what order a call's arguments are evaluated, so
+the C compiler decides, and C leaves it unspecified. Clang evaluates these left to right:
+the pop, then `xs[3]`, which is out of range. GCC on x86-64 evaluates them right to left:
+it takes the reference to `xs[3]` while the element is there, then pops it, and `show`
+reads a slot the array no longer has. A view is the same: `sum(xs.pop(), xs[0:4])` stops
+under Clang, and under GCC passes `sum` a view of four elements, the popped 40 among them.
+
+Rule R's check follows the program's order
+([REFERENCES §5.2](REFERENCES.md#52-the-rule)), which inside an expression it takes to be
+source order. In that order the reference is taken after the removal, so it's either in
+range or stops, and the check accepts the program. GCC's order breaks that assumption.
+ASan and UBSan don't notice: the removed slot is still mapped memory on the array's data
+stack.
+
+**What triggers it**, all three together:
+1. a call with an argument that removes from an array and returns a value: `xs.pop()`,
+   `xs ->` or another remove operator, or a method of the program's that removes;
+2. a later argument that refers into the same array: a `&` parameter given `xs[i]`, or a
+   view such as `xs[0:n]`;
+3. a C compiler that evaluates arguments right to left, as GCC does on x86-64.
+
+Without a reference, the order changes only the result: with effects in two arguments,
+`pair(next(), next())` is `pair(1, 2)` under Clang and `pair(2, 1)` under GCC.
+
+**Avoiding it.** Give the removal a statement of its own, before the call:
+
+```java
+i64 removed = xs.pop();
+show(removed, xs[3]);    // stops: index 3 is out of range for length 3
+```
+
+**Why it isn't fixed.** The fix is a language rule, evaluation order, which is a
+proposal and not yet a decision.
+
+**The fix** is [DESIGN §9.6](DESIGN.md#96-evaluation-order-proposed-2026-12-02)
+(Proposed): operands are evaluated left to right, and the C backend puts each one into
+a temporary, in order, at the expression's own place, so the C compiler has no order to
+choose. Rule R's check is then right for every C compiler. Its tests are DESIGN §18,
+144 to 147: the program above stops under Clang and GCC alike.
+
 ## Also known
 
 These are listed in [`docs/15-not-yet.md`](docs/15-not-yet.md), where they're tracked
