@@ -11,7 +11,7 @@
 
 | Package | Contents | Tier | § |
 |---|---|---|---|
-| `zink.lang` | imported automatically: output and streams, `status`, `env`, number parsing and helpers, text methods, array methods, `hashmap`, `hashset`, `pool`, `Handle`, `Iterator` | v1 | 2, 3, 7 |
+| `zink.lang` | imported automatically: output and streams, `status`, `env`, number parsing and helpers, text methods, array methods, `hashmap`, `hashset`, `pool`, `Handle`, `Iterator`, `Ragged` | v1 | 2, 3, 7 |
 | `zink.io` | `File`, `Dir`, `fs`, `path` | v1 | 4 |
 | `zink.os` | `process`, `Command`, `term` | v1 | 5.1–5.2 |
 | `zink.time` | `time`, `Duration`, `Instant`, `Timestamp`, `DateTime` | v1 | 5.3 |
@@ -860,32 +860,68 @@ for (Conn& c : conns) { ... }            // live slots only
 - **A for-each visits the live slots in slot order.** Slots added during the loop aren't visited; one freed before the loop reaches it is skipped.
 - **Built in** like `hashmap`, so it is created with `[]` and is a built-in type name.
 
-### 7.6 Later containers
+### 7.6 `Ragged<T>`: an array of arrays (v1)
+An array of arrays of `T`, each its own length: owned strings, big integers, the lines of a file kept after it's closed. An array of growable arrays isn't possible, since a growable array needs a data stack of its own, and a `T[.]` element makes the array variable-size, which only grows at its end, loops and clears (REFERENCES §6, V3). `Ragged<T>`, a root in `zink.lang`, keeps every element's contents end to end in one buffer, and a fixed-size slot per element saying where its contents are:
+
+```
+class RaggedSlot {
+    i64 start;      // where its contents begin in `items`
+    i64 len;
+    u8 tag;         // the program's: BigIntArray keeps a sign here
+}
+
+public root Ragged<T> {
+    private T[..>] items;           // every element's contents, end to end
+    private RaggedSlot[..>] slots;  // the first `count` are the elements
+    private i64 count;
+    private i64 garbage;            // elements of `items` no slot uses
+}
+```
+
+```
+Ragged<u8> names = new Ragged<u8>();
+names.push("carol");                    // a copy
+string first = names.get(0);            // a view: nothing is copied
+names.set(0, "al");
+names.sortBy((string s) => s);          // moves only the slots
+for (string n : names) {
+    println(n);
+}
+```
+
+| Method | Notes |
+|---|---|
+| `i64 len()` | the number of elements |
+| `void push(T[:] x)` | appends a copy of `x`, with tag 0 |
+| `T[:] get(i64 i)` | element `i`, as a read-only view of its contents |
+| `i64 lenOf(i64 i)` | element `i`'s length |
+| `void set(i64 i, T[:] x)` | replaces element `i`'s contents with a copy of `x`, which may be a view of any element, this one included; its tag stays |
+| `void remove(i64 i)` | removes element `i`, moving the later ones down one place |
+| `void clear()` | removes every element |
+| `u8 tag(i64 i)`, `void setTag(i64 i, u8 t)` | a byte the program keeps with each element |
+| `void sort(less)`, `void sortBy(key)` | `less` is a `func(T[:], T[:] => bool)`, `key` a `func(T[:] => K)` with `K implements ordered` |
+| `RaggedIterator<T> iterator()` | the views in order, for a for-each: `for (string n : names)` |
+
+- **An index out of range stops the program**, as an array's does.
+- **`set` writes in place** when the new contents fit the old space, and otherwise appends them and points the slot there, leaving the old space unused. `remove` leaves its element's contents unused too.
+- **When the unused space passes half of `items`, it's compacted**: the live contents are copied together, in slot order. So `items` stays within twice what's live, and `push` and `set` are amortized O(1); `remove` also moves the later slots. `slots` keeps room for the most elements there have been at once, which `push` reuses.
+- **Views**: both arrays only grow, and `clear` is their only removal, so a view from `get` or a for-each can be kept anywhere, a field included, and stays valid across `push`. A `set`, `remove` or `clear` may clear `items`, so using a view after one is a compile error, as after any removal (REFERENCES §5.2). The reference checker finds it in their bodies, with no rules of its own for `Ragged`:
+  ```
+  string a = names.get(0);
+  names.remove(1);
+  println(a);         // error: `remove(...)` removes from `names.items` while `a` may still refer into it
+  ```
+  So a for-each over one may `push` in its body, which it doesn't see, and may not `set`, `remove` or `clear`.
+- **Sorting moves only the slots**: a million elements of any size are sorted by moving a million 24-byte slots.
+- **It's a root** (DESIGN §6.6): a named local or static, passed by reference, as `void load(Ragged<u8>& names)`.
+- `Ragged<u8>` is an array of owned strings; `BigIntArray` (§10.4) will be a `Ragged<u64>` with signs in its tags.
+
+### 7.7 Later containers
 - **`sortedmap<K, V>`**: ordered by key, so `K` must be `ordered` (DESIGN §10.1).
   - Methods: `get`, `put`, `remove`, `first()`, `last()`, `floor(k)`, `ceiling(k)`, `range(lo, hi)` as an iterator, and for-each in key order.
   - Layout: entries are appended to an array that only grows, as in `hashmap`, and a B-tree of their indexes lives in a pool. So entries never move, and references survive inserts.
 - **`bitset`**: grows to fit the largest index.
   - Methods: `set(i)`, `unset(i)`, `has(i)`, `count()`, `and(other)`, `or(other)`, and for-each over the set bits.
-- **`Ragged<T>`** (Proposed 2026-12-02): an array of arrays of `T`, each its own length, such as owned strings or big integers. An array of growable arrays isn't possible, since a growable array needs a data stack of its own, and a `T[.]` element makes the array variable-size, which only grows at its end, loops and clears (REFERENCES §6, V3). `Ragged<T>` keeps every element's contents in one buffer, and a small fixed-size slot per element:
-  ```
-  class RaggedSlot {
-      i64 start;      // where its contents begin in `items`
-      i64 len;
-      u8 tag;         // the user's: BigIntArray keeps a sign here
-  }
-
-  root Ragged<T> {
-      T[..>] items;           // every element's contents, end to end
-      RaggedSlot[..>] slots;  // one per element: fixed-size, so indexed, sorted and removed freely
-      i64 garbage;            // contents no slot uses any more
-  }
-  ```
-  - Methods: `push(T[:] x)`, `get(i)` (a read-only `T[:]` view, nothing copied), `set(i, T[:] x)`, `remove(i)`, `len`, `tag(i)` and `setTag(i, u8)`, `sort(less)` and `sortBy(key)`, which compare elements' views and move only their slots, and for-each over the views.
-  - **`set` writes in place** when the new contents fit the old space, and otherwise appends them and points the slot there, leaving the old space as garbage. `remove` leaves its contents as garbage too.
-  - **When garbage passes half of `items`, it's compacted**: the live contents are copied to a new buffer, in slot order. So every operation is amortized O(1), and memory stays within twice what's live.
-  - **Views stay valid while `items` only grows**, as a data stack never moves. A `set` or `remove` that may compact is a removal from `items` under rule R, so a view from `get` can't be used after one; the checker enforces it with no rules of its own.
-  - **Sorting moves only the slots**: a million elements of any size are sorted by moving a million 17-byte slots.
-  - `Ragged<u8>` is an array of owned strings; `BigIntArray` (§10.4) is a `Ragged<u64>` with signs in its tags.
 
 ---
 

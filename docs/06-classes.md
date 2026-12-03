@@ -1533,8 +1533,8 @@ true
 | `EQUALS` | `a == b`, and `a != b` as its negation | a method with one parameter of the class, returning `bool` |
 
 - **Only these.** No `<<`, `[]`, `()` or new operators, and each keeps its arithmetic
-  meaning. Ordering is `implements ordered` (above), and `+#`, `+|` and `+%` are numbers'
-  only.
+  meaning. Ordering is `implements ordered` (above), and `+#`, `+|` and the others are
+  numbers' only.
 - **Several methods may declare one operator**, chosen by the arguments as overloads are, so
   `v * 2` and `v * m` can call different methods, and an integer literal fits a number
   parameter.

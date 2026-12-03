@@ -1,0 +1,154 @@
+package zink.lang;
+
+// An array of arrays of T, each its own length: owned strings, big integers (STDLIB §7.6).
+// An array can't hold growable arrays, so every element's contents are kept end to end in
+// one buffer, `items`, and each element is a slot saying where its contents are. A slot is
+// fixed-size, so elements are indexed, removed and sorted by moving slots only.
+//
+// `set` writes in place when the new contents fit the old space, and otherwise appends
+// them, leaving the old space unused, as `remove` leaves its element's. When the unused
+// space passes half of `items`, the live contents are copied together, in slot order.
+// Both arrays only grow, and `clear` is their only removal, so a view from `get` or a
+// for-each can be kept anywhere, and stays valid across `push`; a `set`, `remove` or
+// `clear` may clear `items`, so the reference checker rejects using one after (rule R).
+public root Ragged<T> {
+    private T[..>] items;
+    // The first `count` are the elements; the rest are kept for `push` to reuse.
+    private RaggedSlot[..>] slots;
+    private i64 count;
+    // Elements of `items` no slot uses.
+    private i64 garbage;
+
+    public new() {
+        count = 0;
+        garbage = 0;
+    }
+
+    // The number of elements.
+    public i64 len() {
+        return count;
+    }
+
+    // Appends an element, a copy of x, with tag 0.
+    public mut void push(T[:] x) {
+        RaggedSlot s = new RaggedSlot(items.len, x.len, 0);
+        if (count < slots.len) {
+            slots[count] = s;
+        } else {
+            slots +> s;
+        }
+        count++;
+        items.pushAll(x);
+    }
+
+    // Element i, as a view of its contents: nothing is copied. An index out of range
+    // stops the program, as an array's does.
+    public T[:] get(i64 i) {
+        RaggedSlot s = slots[0:count][i];
+        return items[s.start:s.start + s.len];
+    }
+
+    // The length of element i.
+    public i64 lenOf(i64 i) {
+        return slots[0:count][i].len;
+    }
+
+    // Replaces element i's contents with a copy of x, which may be a view of any element,
+    // this one included. Its tag stays.
+    public mut void set(i64 i, T[:] x) {
+        RaggedSlot[:]& live = slots[0:count];
+        RaggedSlot s = live[i];
+        if (x.len <= s.len) {
+            // In place. When x is part of this element, it starts no earlier than the
+            // space it's copied to, so copying forward reads each element before
+            // overwriting it.
+            for (i64 k = 0; k < x.len; k++) {
+                items[s.start + k] = x[k];
+            }
+            garbage += s.len - x.len;
+            live[i].len = x.len;
+        } else {
+            garbage += s.len;
+            live[i].start = items.len;
+            live[i].len = x.len;
+            items.pushAll(x);
+        }
+        compactIfMostlyUnused();
+    }
+
+    // Removes element i, moving the later ones down one place.
+    public mut void remove(i64 i) {
+        RaggedSlot[:]& live = slots[0:count];
+        garbage += live[i].len;
+        for (i64 k = i; k + 1 < live.len; k++) {
+            live[k] = live[k + 1];
+        }
+        count--;
+        compactIfMostlyUnused();
+    }
+
+    // Removes every element.
+    public mut void clear() {
+        items.clear();
+        slots.clear();
+        count = 0;
+        garbage = 0;
+    }
+
+    // Element i's tag, a byte the program keeps with it: BigIntArray keeps a sign there.
+    public u8 tag(i64 i) {
+        return slots[0:count][i].tag;
+    }
+
+    public mut void setTag(i64 i, u8 t) {
+        RaggedSlot[:]& live = slots[0:count];
+        live[i].tag = t;
+    }
+
+    // Sorts the elements by a comparator saying whether its first argument goes before its
+    // second. Only the slots move.
+    public mut void sort(func(T[:], T[:] => bool) less) {
+        T[:] all = items[0:items.len];
+        slots[0:count].sort((RaggedSlot a, RaggedSlot b) => less(all[a.start:a.start + a.len], all[b.start:b.start + b.len]));
+    }
+
+    // Sorts the elements by a key computed from each. Only the slots move.
+    public mut <K implements ordered> void sortBy(func(T[:] => K) key) {
+        T[:] all = items[0:items.len];
+        slots[0:count].sortBy((RaggedSlot s) => key(all[s.start:s.start + s.len]));
+    }
+
+    // The elements in order, as views: `for (string name : names)`.
+    public RaggedIterator<T> iterator() {
+        return new RaggedIterator<T>(items[0:items.len], slots[0:count]);
+    }
+
+    // When more than half of `items` is unused, copies the live contents together, in
+    // slot order, so memory stays within twice what's live and each operation is
+    // amortized O(1).
+    private mut void compactIfMostlyUnused() {
+        if (count == 0) {
+            clear();
+            return;
+        }
+        if (garbage * 2 <= items.len) {
+            return;
+        }
+        T[..>] live = [];
+        for (i64 i = 0; i < count; i++) {
+            RaggedSlot s = slots[i];
+            slots[i].start = live.len;
+            live.pushAll(items[s.start:s.start + s.len]);
+        }
+        items.clear();
+        items.pushAll(live);
+        garbage = 0;
+    }
+}
+
+// Where one element's contents are in a Ragged's items.
+class RaggedSlot {
+    i64 start;
+    i64 len;
+    u8 tag;
+}

@@ -1584,3 +1584,67 @@ fn pool_links_into_a_static_array_of_their_own_class() {
         "class N {\n    i64 v;\n    N&<u32 in nodes>? next;\n    mut void toSelf() { next .= this; }\n}\nN[..>] nodes = [];\nvoid attach(N& a, N& b) { a.next .= b; }\nvoid main() {\n    N& a = nodes.push(new N(1, null));\n    N& b = nodes.push(new N(2, null));\n    attach(a, b);\n    attach(nodes[1], nodes[0]);\n    b.next .= b;\n    a.toSelf();\n}\n",
     );
 }
+
+/// `Ragged<T>`'s views (STDLIB §7.6): its arrays only grow, so a view survives `push` and
+/// can be kept in a field; `set`, `remove` and `clear` may clear its contents, which the
+/// checker finds in their bodies, so a view can't be used after one, nor a for-each go on.
+#[test]
+fn a_view_into_a_ragged_ends_at_a_set_remove_or_clear() {
+    let prog = |body: &str| {
+        format!(
+            "class Keep {{ string s; }}\nvoid main() {{\n    Ragged<u8> r = new Ragged<u8>();\n    r.push(\"ab\");\n    r.push(\"cd\");\n    {}\n}}\n",
+            body
+        )
+    };
+    ok(&prog("string a = r.get(0); r.push(\"x\"); println(a);"));
+    ok(&prog(
+        "Keep k = new Keep(r.get(0)); r.push(\"z\"); println(k.s);",
+    ));
+    ok(&prog("for (string s : r) { println(s); r.push(\"y\"); }"));
+    ok(&prog("r.set(0, r.get(1)); r.set(1, r.get(1)[1:]);"));
+    for (call, what) in [
+        ("r.remove(1)", "remove"),
+        ("r.set(1, \"longer than before\")", "set"),
+        ("r.clear()", "clear"),
+    ] {
+        rejects(
+            &prog(&format!("string a = r.get(0); {}; println(a);", call)),
+            &format!(
+                "`{}(...)` removes from `r.items` while `a` may still refer into it",
+                what
+            ),
+        );
+    }
+    rejects(
+        &prog("Keep k = new Keep(r.get(0)); r.remove(0); println(k.s);"),
+        "`remove(...)` removes from `r.items` while `k` may still refer into it",
+    );
+    rejects(
+        &prog("for (string s : r) { r.remove(0); println(s); }"),
+        "`remove(...)` removes from `r.items` while `the for-each's iterator` may still refer into it",
+    );
+}
+
+/// A call through a function value runs only the lambdas whose parameter types may match
+/// its own, a type parameter matching any: a call passing two views of one array can't
+/// run a lambda that takes two `&` arrays, and a generic function's `func(T[..~]&, ...)`
+/// still runs the caller's (REFERENCES §4.3).
+#[test]
+fn a_call_through_a_function_value_runs_lambdas_of_its_type() {
+    let lam =
+        "(i64[..~]& a, i64[..~]& b) => { i64& r = a[0]; b.clear(); b +> 777; println(\"${r}\"); }";
+    ok(&main_with(
+        "void apply(func(i64[:], i64[:] => bool) f, i64[..~]& p) { bool b = f(p, p); }",
+        &format!(
+            "i64[..~] x = [5];\napply((i64[:] a, i64[:] b) => a.len < b.len, x);\nfunc(i64[..~]&, i64[..~]& => void) g = {};\ni64[..~] y = [6];\ng(x, y);",
+            lam
+        ),
+    ));
+    rejects(
+        &main_with(
+            "<T> void apply(func(T[..~]&, T[..~]& => void) f, T[..~]& p, T[..~]& q) { f(p, q); }",
+            &format!("i64[..~] x = [5];\napply({}, x, x);", lam),
+        ),
+        "`apply(...)` removes from `q` while it still uses a reference into `p`, and in this call both are in `x`",
+    );
+}

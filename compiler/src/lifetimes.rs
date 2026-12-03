@@ -198,8 +198,9 @@ struct CallR {
     /// For a `new` built in place in an array, as a value with self-relative links is:
     /// that array's storage, which `This` names for rule L1 (REFERENCES §7.4).
     into: Option<R>,
-    /// A call through a function value, with this many arguments: it may run any lambda
-    /// that takes as many (REFERENCES §4.3).
+    /// A call through a function value, by the index of its parameter types in
+    /// `Analysis::value_sigs`: it may run any lambda whose parameter types may match them
+    /// (REFERENCES §4.3).
     value: Option<usize>,
     /// For a call through a local that holds one lambda and is only ever called: that
     /// lambda, by its index in `Analysis::lambdas`, which is all it can run.
@@ -433,11 +434,55 @@ struct Analysis<'p, 'a> {
     /// What each of those lambdas does to its parameters, as the formals of a function
     /// with as many: the removals, moves and growth they see, and its `uses_after`.
     lambda_sums: Vec<Summary>,
-    /// What a call through a function value with this many arguments may do: the union
-    /// of `lambda_sums` over the lambdas with as many parameters that it may run.
+    /// The parameter types of each kind of call through a function value, which
+    /// `CallR::value` gives the index of.
+    value_sigs: std::cell::RefCell<Vec<Vec<Ty>>>,
+    /// What a call through a function value of each of those may do: the union of
+    /// `lambda_sums` over the lambdas it may run, those whose parameter types may match.
     value_sums: HashMap<usize, Summary>,
     /// How many times each local is named, by the span of its declared name.
     name_uses: HashMap<(u32, u32), usize>,
+}
+
+/// Whether a call through a function value with these parameter types may run a lambda:
+/// it has as many parameters, of types that may match (REFERENCES §4.3).
+fn may_run(lf: &LambdaFn, sig: &[Ty]) -> bool {
+    lf.ptys.len() == sig.len() && lf.ptys.iter().zip(sig).all(|(a, b)| may_match(a, b))
+}
+
+/// Whether a value of one type may be held where the other is declared, for function
+/// values: a type parameter or an unknown type matches any, so a generic function's
+/// `func(T[:] => bool)` may run the caller's `(string s) => ...`, and an array matches
+/// an array of any slots. Otherwise the shapes must agree, so a call passing two views
+/// can't run a lambda taking two `&` arrays.
+fn may_match(a: &Ty, b: &Ty) -> bool {
+    use Ty::*;
+    match (a, b) {
+        (Param(_) | Unknown, _) | (_, Param(_) | Unknown) => true,
+        (Ref(x), Ref(y))
+        | (Slice(x), Slice(y))
+        | (View(x), View(y))
+        | (Nullable(x), Nullable(y))
+        | (Array(x, _), Array(y, _))
+        | (Set(x), Set(y))
+        | (Pool(x), Pool(y))
+        | (Handle(x), Handle(y))
+        | (Queue(x), Queue(y)) => may_match(x, y),
+        (Map(k1, v1), Map(k2, v2)) | (MapEntry(k1, v1), MapEntry(k2, v2)) => {
+            may_match(k1, k2) && may_match(v1, v2)
+        }
+        (Class(c1, a1), Class(c2, a2)) => {
+            c1 == c2 && a1.len() == a2.len() && a1.iter().zip(a2).all(|(x, y)| may_match(x, y))
+        }
+        (Func(p1, r1), Func(p2, r2)) => {
+            p1.len() == p2.len()
+                && p1.iter().zip(p2).all(|(x, y)| may_match(x, y))
+                && may_match(r1, r2)
+        }
+        (Tuple(x), Tuple(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| may_match(p, q)),
+        (Prim(p), Prim(q)) => p == q,
+        _ => std::mem::discriminant(a) == std::mem::discriminant(b),
+    }
 }
 
 /// A lambda that isn't passed straight to a built-in, which a call through a function
@@ -447,6 +492,8 @@ struct LambdaFn {
     fid: FnId,
     /// The locals that are its parameters, in order.
     params: Vec<u32>,
+    /// Their types, which decide the calls through function values that may run it.
+    ptys: Vec<Ty>,
     /// The value of a local that is only ever called: no other call can run it.
     own: bool,
 }
@@ -480,6 +527,7 @@ impl<'p, 'a> Analysis<'p, 'a> {
             gave_up: Default::default(),
             lambdas: Default::default(),
             lambda_sums: Vec::new(),
+            value_sigs: Default::default(),
             value_sums: HashMap::new(),
             name_uses: facts.names.values().fold(HashMap::new(), |mut m, n| {
                 if let NameRes::Local(d) = n {
@@ -1360,14 +1408,19 @@ impl<'p, 'a> Analysis<'p, 'a> {
                     changed = true;
                 }
             }
-            let mut by_arity: HashMap<usize, Pairs> = HashMap::new();
+            let mut by_sig: HashMap<usize, Pairs> = HashMap::new();
+            let sigs = self.value_sigs.borrow().clone();
             for (lf, sm) in self.lambdas.borrow().iter().zip(&self.lambda_sums) {
                 if !lf.own {
-                    let to = by_arity.entry(lf.params.len()).or_default();
-                    to.extend(sm.uses_after.iter().copied());
+                    for (k, sig) in sigs.iter().enumerate() {
+                        if may_run(lf, sig) {
+                            let to = by_sig.entry(k).or_default();
+                            to.extend(sm.uses_after.iter().copied());
+                        }
+                    }
                 }
             }
-            for (n, pairs) in by_arity {
+            for (n, pairs) in by_sig {
                 let sm = self.value_sums.entry(n).or_default();
                 if sm.uses_after != pairs {
                     sm.uses_after = pairs;
@@ -1388,9 +1441,25 @@ impl<'p, 'a> Analysis<'p, 'a> {
         v
     }
 
+    /// The index of a kind of call through a function value, by its parameter types: a
+    /// call with `n` arguments whose types the checker didn't give takes `Unknown` ones.
+    fn value_sig(&self, params: &[Ty], n: usize) -> usize {
+        let sig: Vec<Ty> = if params.len() == n {
+            params.to_vec()
+        } else {
+            vec![Ty::Unknown; n]
+        };
+        let mut sigs = self.value_sigs.borrow_mut();
+        if let Some(k) = sigs.iter().position(|s| *s == sig) {
+            return k;
+        }
+        sigs.push(sig);
+        sigs.len() - 1
+    }
+
     /// What a call through a function value may do: for a local that holds one lambda and
     /// is only ever called, that lambda's summary; otherwise the union over the lambdas
-    /// with as many parameters that such a call may run.
+    /// whose parameter types may match the call's that such a call may run.
     fn value_sum(&self, c: &CallR) -> Option<&Summary> {
         match (c.lambda, c.value) {
             (Some(k), _) => self.lambda_sums.get(k),
@@ -1456,18 +1525,20 @@ impl<'p, 'a> Analysis<'p, 'a> {
             }
             each.push(s);
         }
-        let mut by_arity: HashMap<usize, Summary> = HashMap::new();
-        for (lf, s) in lambdas.iter().zip(&each) {
-            if lf.own {
-                continue;
+        let mut by_sig: HashMap<usize, Summary> = HashMap::new();
+        for (k, sig) in self.value_sigs.borrow().iter().enumerate() {
+            for (lf, s) in lambdas.iter().zip(&each) {
+                if lf.own || !may_run(lf, sig) {
+                    continue;
+                }
+                let to = by_sig.entry(k).or_default();
+                to.removes.extend(s.removes.iter().copied());
+                to.moves.extend(s.moves.iter().copied());
+                to.rearranges.extend(s.rearranges.iter().copied());
+                to.grows.extend(s.grows.iter().copied());
             }
-            let to = by_arity.entry(lf.params.len()).or_default();
-            to.removes.extend(s.removes.iter().copied());
-            to.moves.extend(s.moves.iter().copied());
-            to.rearranges.extend(s.rearranges.iter().copied());
-            to.grows.extend(s.grows.iter().copied());
         }
-        (each, by_arity)
+        (each, by_sig)
     }
 
     // ------------------------------------------------------------ reporting
@@ -4040,9 +4111,14 @@ impl<'x, 'p, 'a> Builder<'x, 'p, 'a> {
                         if !to_builtin {
                             let mut lambdas = self.an.lambdas.borrow_mut();
                             self.lambda_index.insert(key(e.span), lambdas.len());
+                            let ptys = match self.ty(e) {
+                                Ty::Func(ps, _) => ps,
+                                _ => vec![Ty::Unknown; param_locals.len()],
+                            };
                             lambdas.push(LambdaFn {
                                 fid: self.fn_id,
                                 params: param_locals,
+                                ptys,
                                 own: false,
                             });
                         }
@@ -4614,13 +4690,14 @@ impl<'x, 'p, 'a> Builder<'x, 'p, 'a> {
                     arg_rs.push(self.convert(&v, &at, &p, a.expr.span));
                 }
                 let uses = self.collect.pop().unwrap_or_default();
+                let sig = self.an.value_sig(&fact.params, args.len());
                 let call = Rc::new(CallR {
                     callees: Vec::new(),
                     recv: None,
                     recv_held: None,
                     args: arg_rs,
                     into: None,
-                    value: Some(args.len()),
+                    value: Some(sig),
                     lambda,
                 });
                 let in_scope = self.resizable_in_scope();

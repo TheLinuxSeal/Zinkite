@@ -33,7 +33,7 @@ hello, world
 | 6 | [Classes, interfaces and generics](06-classes.md) | classes, constructors, visibility, `mut`, `final` fields, statics and constants, interfaces, enums, generics and bounds, `packed`, `defer`, overloading, operators a class declares |
 | 7 | [Errors and statuses](07-errors.md) | the status code: `#`, `@`, `@^`, `@\|`, `@*`, repeat loops, failures nothing reads, named codes |
 | 8 | [Functions and lambdas](08-functions.md) | functions, overloading, lambdas and function types, multiple results, recursion |
-| 9 | [Maps, sets, pools and iterators](09-collections.md) | `hashmap`, `hashset`, `pool` and `Handle`, iterators and for-each |
+| 9 | [Maps, sets, pools and iterators](09-collections.md) | `hashmap`, `hashset`, `pool` and `Handle`, `Ragged`, iterators and for-each |
 | 10 | [Programs, packages and building](10-programs.md) | script files and packages, imports, settings, `#if`, static initialization, the `zink` command, `simd` |
 | 11 | [Threads](11-threads.md) | workers that share no memory, `queue<T>`, what a worker takes with it |
 | 12 | [Calling C](12-calling-c.md) | `extern import`, `extern link`, explicit declarations, handles |

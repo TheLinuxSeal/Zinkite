@@ -47,6 +47,8 @@ lib! {
     "zink.lang", "zink/lang/EnvIterator.zn";
     "zink.lang", "zink/lang/TextMethods.zn";
     "zink.lang", "zink/lang/Failure.zn";
+    "zink.lang", "zink/lang/Ragged.zn";
+    "zink.lang", "zink/lang/RaggedIterator.zn";
     "zink.time", "zink/time/time.zn";
     "zink.time", "zink/time/Duration.zn";
     "zink.time", "zink/time/Instant.zn";

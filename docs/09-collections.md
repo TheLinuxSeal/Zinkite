@@ -4,7 +4,7 @@ Besides arrays, Zinkite has three built-in collections: `hashmap<K, V>`, `hashse
 `pool<T>`. Like arrays they need no `new` and no import: each is created with `[]`, lives
 on a data stack, and follows the reference rules of arrays, with one exception for pools.
 This chapter covers each of them,
-and then iterators: any class with a `mut T next()` method, which a for-each and a repeat
+then `Ragged<T>`, the library's array of arrays, and then iterators: any class with a `mut T next()` method, which a for-each and a repeat
 loop can drive, and the library's own iterators over text and arrays.
 
 The reasons behind the design are in [DESIGN §4.14](../DESIGN.md#414-hash-maps-hashmap-decided)
@@ -922,6 +922,74 @@ ed flo len 2, first ed
 - **Not yet**: a pool of variable-size values (a class with a `u8[.*]` field, say)
   type-checks but doesn't compile yet; copying or returning a pool doesn't either. See
   [What isn't there yet](15-not-yet.md).
+
+## Arrays of arrays: `Ragged`
+
+An array can't hold growable arrays, since each would need a data stack of its own, and an
+array of `T[.]` values can only grow at its end ([Memory and references](05-memory.md)). For
+a list of strings to keep, index, change and sort, `zink.lang` has `Ragged<T>`: every
+element's contents end to end in one buffer, and a small slot per element saying where its
+contents are. `get` gives a view, and `push` and `set` copy what they're given.
+
+```java
+void main() {
+    Ragged<u8> words = new Ragged<u8>();
+    for (string w : "the quick brown fox jumps over the lazy dog".words()) {
+        words.push(w);
+    }
+    words.set(1, "slowest");
+    words.remove(3);
+    words.sortBy((string w) => w);
+    println("${words.len()} words, the first ${words.get(0)}");
+    u8[..>] line = [];
+    for (string w : words) {
+        if (line.len > 0) {
+            line +> ' ';
+        }
+        line.append(w);
+    }
+    println(line);
+    words.sort((string a, string b) => a.len > b.len);
+    println("longest: ${words.get(0)}");
+}
+```
+
+```output
+8 words, the first brown
+brown dog jumps lazy over slowest the the
+longest: slowest
+```
+
+- **Its methods** are `len()`, `push`, `get`, `lenOf`, `set`, `remove`, `clear`, `tag` and
+  `setTag` (a byte kept with each element), `sort(less)`, `sortBy(key)`, and a for-each over
+  the views. An index out of range stops the program, as an array's does.
+- **Sorting and removing move only the slots**, never the contents.
+- **`set` writes in place** when the new contents fit, and otherwise appends them. The space
+  no element uses is reclaimed once it passes half the buffer, by copying the live contents
+  together.
+- **A view stays valid across `push`**, and can be kept anywhere. `set`, `remove` and
+  `clear` may move every element's contents, so a view can't be used after one:
+
+```java
+void main() {
+    Ragged<u8> names = new Ragged<u8>();
+    names.push("ada");
+    names.push("grace");
+    string first = names.get(0);
+    names.remove(1);
+    println(first);
+}
+```
+
+```error
+example.zn:6:5: error: `remove(...)` removes from `names.items` while `first` may still refer into it
+help: `first`, declared on line 5, is used after this; use it before the removal, or bind it again after (REFERENCES §5.2)
+```
+
+- **It's a root**, so it's a named local or static, and passed by reference:
+  `void load(Ragged<u8>& names)`.
+
+The details are in [STDLIB §7.6](../STDLIB.md#76-raggedt-an-array-of-arrays-v1).
 
 ## Iterators
 

@@ -1,0 +1,23 @@
+package zink.lang;
+
+// A Ragged's elements in order, each a view of its contents (STDLIB §7.6).
+public class RaggedIterator<T> implements Iterator<T[:]> {
+    private T[:] items;
+    private RaggedSlot[:] slots;
+    private i64 at;
+
+    new(T[:] items, RaggedSlot[:] slots) {
+        this.items = items;
+        this.slots = slots;
+        at = 0;
+    }
+
+    public mut T[:] next() {
+        if (at >= slots.len) {
+            return #status.END items[0:0];
+        }
+        RaggedSlot s = slots[at];
+        at++;
+        return items[s.start:s.start + s.len];
+    }
+}

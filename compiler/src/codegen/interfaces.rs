@@ -377,16 +377,7 @@ impl<'p, 'a> Gen<'p, 'a> {
         let prog = self.prog;
         let span = iter.span;
         let mut t = settle(&self.ty(iter));
-        let v = self.expr(iter, &t);
         let it = self.tmp("it");
-        // The iterator itself, or an interface reference to one, as a value of its own.
-        let mut place = match &t {
-            Ty::Ref(x) if iface_target(prog, &t).is_none() => {
-                t = (**x).clone();
-                format!("(*({}))", v)
-            }
-            _ => v,
-        };
         let has_next = |t: &Ty| match settle(t.unref()) {
             Ty::Class(c, _) => prog.classes[c]
                 .methods
@@ -394,8 +385,20 @@ impl<'p, 'a> Gen<'p, 'a> {
                 .any(|m| m.name == "next" && m.params.is_empty() && !m.is_static),
             _ => false,
         };
-        if !has_next(&t) {
-            // An iterable: its `iterator()` gives the iterator.
+        let mut place;
+        if has_next(&t) || iface_target(prog, &t).is_some() {
+            let v = self.expr(iter, &t);
+            // The iterator itself, or an interface reference to one, as a value of its own.
+            place = match &t {
+                Ty::Ref(x) if iface_target(prog, &t).is_none() => {
+                    t = (**x).clone();
+                    format!("(*({}))", v)
+                }
+                _ => v,
+            };
+        } else {
+            // An iterable: its `iterator()`, called on it where it is, gives the iterator.
+            // It isn't copied, so a root, which can't be, is looped over too.
             let Ty::Class(c, cargs) = settle(t.unref()) else {
                 self.unsupported(span, "this for-each");
                 return;
@@ -409,14 +412,12 @@ impl<'p, 'a> Gen<'p, 'a> {
                 return;
             };
             let cls = Ty::Class(c, cargs.clone());
-            let ct = self.cty(&cls, span);
-            let src = self.tmp("src");
-            self.line(&format!("{} {} = {};", ct, src, place));
+            let recv = self.receiver(iter, &t);
             let (fname, _) = self.method_ref(c, j, Some(&cls), &[], span);
             let r = prog.classes[c].methods[j]
                 .ret
                 .subst(&self.class_map(c, &cargs));
-            place = format!("{}(&{})", fname, src);
+            place = format!("{}({})", fname, recv);
             t = settle(&r);
             if let Ty::Ref(x) = &t
                 && iface_target(prog, &t).is_none()

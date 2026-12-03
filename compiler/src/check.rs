@@ -4734,7 +4734,7 @@ impl<'p, 'a> Checker<'p, 'a> {
                     self.err_help(
                         span,
                         format!("`{}` is for numbers only", op_text(op)),
-                        "a class declares `+`, `-` and the others, and their `#`, `|` and `%` forms are about a fixed width overflowing (DESIGN §6.7)",
+                        "a class declares `+`, `-` and the others, and their `#` and `|` forms are about a fixed width overflowing (DESIGN §6.7)",
                     );
                     return Ty::Unknown;
                 }

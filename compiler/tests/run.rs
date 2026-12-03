@@ -9259,3 +9259,181 @@ void main() {
         )
     );
 }
+
+/// `Ragged<T>` (STDLIB §7.6): an array of arrays, its contents in one buffer and a slot
+/// per element. `set` in place and by appending, `remove`, tags, both sorts, a for-each
+/// over views, and a view of an element passed to `set`.
+#[test]
+fn ragged_holds_arrays_of_any_length() {
+    prints(
+        r#"
+void main() {
+    Ragged<u8> names = new Ragged<u8>();
+    names.push("carol");
+    names.push("al");
+    names.push("bob");
+    println("${names.len()} ${names.get(0)} ${names.get(1)} ${names.get(2)} ${names.lenOf(0)}");
+    names.set(1, "alexander");
+    names.set(0, "cy");
+    for (string n : names) {
+        println(n);
+    }
+    names.sortBy((string s) => s);
+    println("${names.get(0)} ${names.get(1)} ${names.get(2)}");
+    names.sort((string a, string b) => a.len < b.len);
+    names.remove(0);
+    names.setTag(0, 7);
+    println("${names.len()} ${names.get(0)} ${names.tag(0)} ${names.get(1)} ${names.tag(1)}");
+    names.set(0, names.get(1)[2:5]);
+    names.set(1, names.get(1)[4:]);
+    println("${names.get(0)} ${names.get(1)} ${names.tag(0)}");
+    names.clear();
+    names.push("again");
+    println("${names.len()} ${names.get(0)}");
+    Ragged<i64> nums = new Ragged<i64>();
+    nums.push([1, 2, 3]);
+    nums.push([]);
+    nums.push([4]);
+    i64 total = 0;
+    for (i64[:] xs : nums) {
+        total += xs.len * 10 + xs.sum();
+    }
+    println("${total} ${nums.get(1).len}");
+}
+"#,
+        "3 carol al bob 5\ncy\nalexander\nbob\nalexander bob cy\n2 bob 7 alexander 0\n\
+         exa ander 7\n1 again\n50 0\n",
+    );
+}
+
+/// Random edits of a `Ragged` against a model of fixed arrays, under ASan and UBSan:
+/// compaction, slots reused after removals, and `set` from views of other elements and of
+/// the element itself.
+#[test]
+fn ragged_matches_a_model_through_random_edits() {
+    let text = r#"
+class Model {
+    i64[.8] v;
+    i64 n;
+}
+
+u64 seed = 7;
+
+u64 rnd(u64 n) {
+    seed = seed * 6364136223846793005 + 1442695040888963407;
+    return (seed >> 33) % n;
+}
+
+bool lexLess(i64[:] a, i64[:] b) {
+    for (i64 k = 0; k < a.len && k < b.len; k++) {
+        if (a[k] != b[k]) {
+            return a[k] < b[k];
+        }
+    }
+    return a.len < b.len;
+}
+
+void main() {
+    Ragged<i64> r = new Ragged<i64>();
+    Model[..~] model = [];
+    i64[..>] buf = [];
+    i64 total = 0;
+    for (i64 step = 0; step < 8000; step++) {
+        u64 op = rnd(10);
+        // Every other thousand steps, pushes become sets and removals, so the space no
+        // element uses grows and is compacted with many elements live.
+        if ((step / 1000) % 2 == 1 && op <= 3) {
+            op = op % 2 == 0 ? 4 : 6;
+        }
+        i64 n = r.len();
+        if (op <= 3 || n == 0) {
+            buf.clear();
+            u64 len = rnd(7);
+            Model m = new Model([], 0);
+            for (u64 k = 0; k < len; k++) {
+                buf +> (i64) rnd(100);
+                m.v[m.n] = buf[m.n];
+                m.n++;
+            }
+            r.push(buf);
+            model +> m;
+        } else if (op == 4) {
+            buf.clear();
+            u64 len = rnd(9);
+            i64 i = (i64) rnd((u64) n);
+            model[i].n = 0;
+            for (u64 k = 0; k < len; k++) {
+                buf +> (i64) rnd(100);
+                model[i].v[model[i].n] = buf[model[i].n];
+                model[i].n++;
+            }
+            r.set(i, buf);
+        } else if (op == 5) {
+            i64 i = (i64) rnd((u64) n);
+            i64 j = (i64) rnd((u64) n);
+            i64 from = (i64) rnd((u64) r.lenOf(j) / 2 + 1);
+            r.set(i, r.get(j)[from:]);
+            Model m = model[j];
+            model[i].n = 0;
+            for (i64 k = from; k < m.n; k++) {
+                model[i].v[model[i].n] = m.v[k];
+                model[i].n++;
+            }
+        } else if (op == 6) {
+            i64 i = (i64) rnd((u64) n);
+            r.remove(i);
+            for (i64 k = i; k + 1 < model.len; k++) {
+                model[k] = model[k + 1];
+            }
+            model.truncate(model.len - 1);
+        } else if (op == 7) {
+            i64 i = (i64) rnd((u64) n);
+            r.setTag(i, (u8) (i % 256));
+            if (r.tag(i) != (u8) (i % 256)) {
+                println("tag lost at step ${step}");
+                return #1;
+            }
+        } else if (op == 8) {
+            r.sort((i64[:] a, i64[:] b) => lexLess(a, b));
+            model.sort((Model a, Model b) => lexLess(a.v[0:a.n], b.v[0:b.n]));
+        } else {
+            i64 k = 0;
+            for (i64[:] e : r) {
+                total += e.len;
+                k++;
+            }
+            if (k != r.len()) {
+                println("the for-each gave ${k} of ${r.len()} at step ${step}");
+                return #1;
+            }
+        }
+        if (r.len() != model.len) {
+            println("${r.len()} elements, the model ${model.len}, at step ${step}");
+            return #1;
+        }
+        for (i64 i = 0; i < r.len(); i++) {
+            if (r.get(i) != model[i].v[0:model[i].n]) {
+                println("element ${i} is ${r.get(i)}, the model's ${model[i].v[0:model[i].n]}, at step ${step}");
+                return #1;
+            }
+        }
+    }
+    println("ok ${r.len()} ${total > 0}");
+}
+"#;
+    let Some(exe) = build_with(
+        text,
+        "ragged_model",
+        &["-fsanitize=address,undefined", "-fno-sanitize-recover=all"],
+    ) else {
+        eprintln!("cc can't build with ASan here; skipped");
+        return;
+    };
+    let r = exec(&exe, &[]);
+    assert_eq!((r.stderr.as_str(), r.code), ("", 0), "{}", r.stdout);
+    assert!(
+        r.stdout.starts_with("ok ") && r.stdout.ends_with(" true\n"),
+        "{}",
+        r.stdout
+    );
+}
