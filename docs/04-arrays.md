@@ -1368,8 +1368,9 @@ example.zn:8:5: error: a radix sort's key is a number or a string, and this is b
 - **`shuffle(r)` puts the elements in a random order**, every order equally likely, with an
   `Rng` from `zink.random` ([Library: data and numbers](14-library-data.md)). It works on an
   array or a writable view, but not yet on a cursor array.
-- **Not yet:** the natural order of a class that `implements ordered` with a `compareTo`
-  method: it type-checks, and the C backend doesn't generate code for it yet
+- **Not yet:** sorting by the natural order of a class that `implements ordered` with a
+  `compareTo` method: `sort()` type-checks, and the C backend doesn't generate code for it
+  yet, though `a < b` on two values does compile; sort with `(a, b) => a < b`
   ([What isn't there yet](15-not-yet.md)).
 
 ## Searching

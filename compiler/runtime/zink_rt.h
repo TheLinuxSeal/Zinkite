@@ -1770,6 +1770,319 @@ static ZR_UNUSED zr_u128 zr_modpow128(zr_u128 b, zr_u128 e, zr_u128 m) {
     return r;
 }
 
+/* ---- Big integers' magnitudes (STDLIB §10.4) ----
+ * A magnitude is u64 limbs, least significant first, with no zero limb at the top, so zero
+ * has none. Each function appends its result to `out`, normalized, writing past its end as
+ * a data stack allows (pages are committed as they're touched); one that needs scratch
+ * space takes it past where its result goes. The inputs are never the outputs' storage.
+ * A magnitude inside a record may sit at any address (DESIGN §4.3), so limbs are reached
+ * through a type aligned to 1, which compiles to the same loads on x86-64 and ARM64. */
+
+typedef uint64_t zr_limb __attribute__((aligned(1)));
+
+static ZR_UNUSED int64_t zr_big_norm(const zr_limb *a, int64_t n) {
+    while (n > 0 && a[n - 1] == 0) n--;
+    return n;
+}
+
+/* -1, 0 or 1, as a is below, equal to or above b. */
+static ZR_UNUSED int32_t zr_big_cmp(zr_slice a, zr_slice b) {
+    const zr_limb *x = (const zr_limb *)a.p, *y = (const zr_limb *)b.p;
+    if (a.n != b.n) return a.n < b.n ? -1 : 1;
+    for (int64_t i = a.n - 1; i >= 0; i--)
+        if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+    return 0;
+}
+
+static ZR_UNUSED void zr_big_add(zr_slice a, zr_slice b, zr_vec *out) {
+    if (a.n < b.n) {
+        zr_slice t = a;
+        a = b;
+        b = t;
+    }
+    const zr_limb *x = (const zr_limb *)a.p, *y = (const zr_limb *)b.p;
+    zr_limb *d = (zr_limb *)out->p + out->n;
+    uint64_t c = 0;
+    int64_t i = 0;
+    for (; i < b.n; i++) {
+        zr_u128 s = (zr_u128)x[i] + y[i] + c;
+        d[i] = (uint64_t)s;
+        c = (uint64_t)(s >> 64);
+    }
+    for (; i < a.n; i++) {
+        uint64_t s = x[i] + c;
+        c = s < c;
+        d[i] = s;
+    }
+    if (c) d[i++] = c;
+    out->n += i;
+}
+
+/* a - b, for a >= b. */
+static ZR_UNUSED void zr_big_sub(zr_slice a, zr_slice b, zr_vec *out) {
+    const zr_limb *x = (const zr_limb *)a.p, *y = (const zr_limb *)b.p;
+    zr_limb *d = (zr_limb *)out->p + out->n;
+    uint64_t br = 0;
+    for (int64_t i = 0; i < a.n; i++) {
+        uint64_t yi = i < b.n ? y[i] : 0;
+        uint64_t t = x[i] - yi;
+        uint64_t b1 = x[i] < yi;
+        d[i] = t - br;
+        br = b1 | (t < br);
+    }
+    out->n += zr_big_norm(d, a.n);
+}
+
+/* Schoolbook multiplication: quadratic in the number of limbs. */
+static ZR_UNUSED void zr_big_mul(zr_slice a, zr_slice b, zr_vec *out) {
+    const zr_limb *x = (const zr_limb *)a.p, *y = (const zr_limb *)b.p;
+    zr_limb *d = (zr_limb *)out->p + out->n;
+    if (a.n == 0 || b.n == 0) return;
+    int64_t n = a.n + b.n;
+    memset(d, 0, (size_t)n * 8);
+    for (int64_t i = 0; i < a.n; i++) {
+        uint64_t c = 0, xi = x[i];
+        if (xi == 0) continue;
+        for (int64_t j = 0; j < b.n; j++) {
+            zr_u128 t = (zr_u128)xi * y[j] + d[i + j] + c;
+            d[i + j] = (uint64_t)t;
+            c = (uint64_t)(t >> 64);
+        }
+        d[i + b.n] = c;
+    }
+    out->n += zr_big_norm(d, n);
+}
+
+/* a / b into q and a % b into r, truncated, for b nonzero: Knuth's algorithm D (TAOCP
+ * 4.3.1), as Hacker's Delight's divmnu64 writes it. The normalized dividend and divisor are
+ * kept past r's end, and the remainder is shifted back where it lies. */
+static ZR_UNUSED void zr_big_divmod(zr_slice a, zr_slice b, zr_vec *q, zr_vec *r) {
+    const zr_limb *u = (const zr_limb *)a.p, *v = (const zr_limb *)b.p;
+    int64_t m = a.n, n = b.n;
+    zr_limb *qd = (zr_limb *)q->p + q->n;
+    zr_limb *rd = (zr_limb *)r->p + r->n;
+    if (zr_big_cmp(a, b) < 0) {
+        memcpy(rd, u, (size_t)m * 8);
+        r->n += m;
+        return;
+    }
+    if (n == 1) {
+        uint64_t d = v[0], rem = 0;
+        for (int64_t i = m - 1; i >= 0; i--) {
+            zr_u128 t = ((zr_u128)rem << 64) | u[i];
+            qd[i] = (uint64_t)(t / d);
+            rem = (uint64_t)(t % d);
+        }
+        q->n += zr_big_norm(qd, m);
+        if (rem) {
+            rd[0] = rem;
+            r->n += 1;
+        }
+        return;
+    }
+    int s = __builtin_clzll(v[n - 1]);
+    zr_limb *un = rd, *vn = rd + m + 1;
+    for (int64_t i = n - 1; i > 0; i--) vn[i] = s ? (v[i] << s) | (v[i - 1] >> (64 - s)) : v[i];
+    vn[0] = v[0] << s;
+    un[m] = s ? u[m - 1] >> (64 - s) : 0;
+    for (int64_t i = m - 1; i > 0; i--) un[i] = s ? (u[i] << s) | (u[i - 1] >> (64 - s)) : u[i];
+    un[0] = u[0] << s;
+    const zr_u128 B = (zr_u128)1 << 64;
+    for (int64_t j = m - n; j >= 0; j--) {
+        zr_u128 num = ((zr_u128)un[j + n] << 64) | un[j + n - 1];
+        zr_u128 qhat = num / vn[n - 1], rhat = num % vn[n - 1];
+        while (qhat >= B || qhat * vn[n - 2] > ((rhat << 64) | un[j + n - 2])) {
+            qhat--;
+            rhat += vn[n - 1];
+            if (rhat >= B) break;
+        }
+        /* un[j .. j + n] -= qhat * vn */
+        uint64_t carry = 0, br = 0;
+        for (int64_t i = 0; i < n; i++) {
+            zr_u128 p = (zr_u128)(uint64_t)qhat * vn[i] + carry;
+            carry = (uint64_t)(p >> 64);
+            uint64_t pl = (uint64_t)p, t = un[i + j] - pl;
+            uint64_t b1 = un[i + j] < pl;
+            un[i + j] = t - br;
+            br = b1 | (t < br);
+        }
+        uint64_t top = un[j + n] - carry;
+        uint64_t b1 = un[j + n] < carry;
+        un[j + n] = top - br;
+        br = b1 | (top < br);
+        if (br) {
+            /* qhat was one too many: add the divisor back. */
+            qhat--;
+            uint64_t c = 0;
+            for (int64_t i = 0; i < n; i++) {
+                zr_u128 t = (zr_u128)un[i + j] + vn[i] + c;
+                un[i + j] = (uint64_t)t;
+                c = (uint64_t)(t >> 64);
+            }
+            un[j + n] += c;
+        }
+        qd[j] = (uint64_t)qhat;
+    }
+    q->n += zr_big_norm(qd, m - n + 1);
+    for (int64_t i = 0; i < n; i++) rd[i] = s ? (un[i] >> s) | (un[i + 1] << (64 - s)) : un[i];
+    r->n += zr_big_norm(rd, n);
+}
+
+/* a * 2^k, for k >= 0. */
+static ZR_UNUSED void zr_big_shl(zr_slice a, int64_t k, zr_vec *out) {
+    const zr_limb *x = (const zr_limb *)a.p;
+    zr_limb *d = (zr_limb *)out->p + out->n;
+    if (a.n == 0) return;
+    int64_t w = k / 64;
+    int s = (int)(k % 64);
+    memset(d, 0, (size_t)w * 8);
+    if (s == 0) {
+        memcpy(d + w, x, (size_t)a.n * 8);
+        out->n += w + a.n;
+        return;
+    }
+    uint64_t c = 0;
+    for (int64_t i = 0; i < a.n; i++) {
+        d[w + i] = (x[i] << s) | c;
+        c = x[i] >> (64 - s);
+    }
+    d[w + a.n] = c;
+    out->n += zr_big_norm(d, w + a.n + 1);
+}
+
+/* a / 2^k, truncated, for k >= 0. */
+static ZR_UNUSED void zr_big_shr(zr_slice a, int64_t k, zr_vec *out) {
+    const zr_limb *x = (const zr_limb *)a.p;
+    zr_limb *d = (zr_limb *)out->p + out->n;
+    int64_t w = k / 64;
+    int s = (int)(k % 64);
+    if (w >= a.n) return;
+    int64_t n = a.n - w;
+    for (int64_t i = 0; i < n; i++)
+        d[i] = s ? (x[w + i] >> s) | (w + i + 1 < a.n ? x[w + i + 1] << (64 - s) : 0) : x[w + i];
+    out->n += zr_big_norm(d, n);
+}
+
+/* The number of bits, 0 for zero. */
+static ZR_UNUSED int64_t zr_big_bits(zr_slice a) {
+    const zr_limb *x = (const zr_limb *)a.p;
+    if (a.n == 0) return 0;
+    return 64 * a.n - __builtin_clzll(x[a.n - 1]);
+}
+
+/* The digits, in decimal or lowercase hex, with no sign and no leading zero: "0" for zero.
+ * Decimal takes 19 digits at a time by repeated division of a copy, kept past the room the
+ * digits may need, 20 a limb; quadratic, which is fine to tens of thousands of digits. */
+static ZR_UNUSED void zr_big_text(zr_slice a, int32_t hex, zr_vec *out) {
+    const zr_limb *x = (const zr_limb *)a.p;
+    uint8_t *d = (uint8_t *)out->p + out->n;
+    if (a.n == 0) {
+        d[0] = '0';
+        out->n += 1;
+        return;
+    }
+    if (hex) {
+        static const char dig[] = "0123456789abcdef";
+        int64_t k = 0;
+        int sh = 60;
+        while (((x[a.n - 1] >> sh) & 15) == 0) sh -= 4;
+        for (; sh >= 0; sh -= 4) d[k++] = (uint8_t)dig[(x[a.n - 1] >> sh) & 15];
+        for (int64_t i = a.n - 2; i >= 0; i--)
+            for (sh = 60; sh >= 0; sh -= 4) d[k++] = (uint8_t)dig[(x[i] >> sh) & 15];
+        out->n += k;
+        return;
+    }
+    int64_t room = 20 * a.n + 20, end = room, n = a.n;
+    zr_limb *t = (zr_limb *)(((uintptr_t)(d + room) + 7) & ~(uintptr_t)7);
+    memcpy(t, x, (size_t)n * 8);
+    const uint64_t P = 10000000000000000000ULL;
+    while (n > 0) {
+        uint64_t rem = 0;
+        for (int64_t i = n - 1; i >= 0; i--) {
+            zr_u128 v = ((zr_u128)rem << 64) | t[i];
+            t[i] = (uint64_t)(v / P);
+            rem = (uint64_t)(v % P);
+        }
+        n = zr_big_norm(t, n);
+        for (int j = 0; j < 19; j++) {
+            d[--end] = (uint8_t)('0' + rem % 10);
+            rem /= 10;
+            if (n == 0 && rem == 0) break;
+        }
+    }
+    memmove(d, d + end, (size_t)(room - end));
+    out->n += room - end;
+}
+
+/* The magnitude digits give, in decimal or hex (either case), with no sign or prefix:
+ * INVALID (22) for no digits or anything else, and `out` as it was. */
+static ZR_UNUSED uint8_t zr_big_parse(zr_slice text, int32_t hex, zr_vec *out) {
+    const uint8_t *s = (const uint8_t *)text.p;
+    int64_t len = text.n, n = 0;
+    zr_limb *d = (zr_limb *)out->p + out->n;
+    if (len == 0) return 22;
+    for (int64_t i = 0; i < len; i++) {
+        uint8_t c = s[i];
+        int ok = (c >= '0' && c <= '9') || (hex && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')));
+        if (!ok) return 22;
+    }
+    if (hex) {
+        uint64_t limb = 0;
+        int sh = 0;
+        for (int64_t i = len - 1; i >= 0; i--) {
+            uint8_t c = s[i];
+            uint64_t v = c <= '9' ? (uint64_t)(c - '0') : (uint64_t)((c | 32) - 'a' + 10);
+            limb |= v << sh;
+            sh += 4;
+            if (sh == 64) {
+                d[n++] = limb;
+                limb = 0;
+                sh = 0;
+            }
+        }
+        if (sh) d[n++] = limb;
+        out->n += zr_big_norm(d, n);
+        return 0;
+    }
+    for (int64_t i = 0; i < len;) {
+        int64_t k = len - i < 19 ? len - i : 19;
+        uint64_t chunk = 0, mul = 1;
+        for (int64_t j = 0; j < k; j++) {
+            chunk = chunk * 10 + (uint64_t)(s[i + j] - '0');
+            mul *= 10;
+        }
+        i += k;
+        uint64_t c = chunk;
+        for (int64_t j = 0; j < n; j++) {
+            zr_u128 t = (zr_u128)d[j] * mul + c;
+            d[j] = (uint64_t)t;
+            c = (uint64_t)(t >> 64);
+        }
+        if (c) d[n++] = c;
+    }
+    out->n += n;
+    return 0;
+}
+
+/* The magnitude as an f64, rounded to nearest, ties to even: the top 64 bits with any bit
+ * below them folded into the lowest, so that rounding them rounds the whole; infinity past
+ * the largest f64. */
+static ZR_UNUSED double zr_big_f64(zr_slice a) {
+    const zr_limb *x = (const zr_limb *)a.p;
+    if (a.n == 0) return 0.0;
+    if (a.n == 1) return (double)x[0];
+    int64_t bits = zr_big_bits(a);
+    int64_t low = bits - 64; /* bits below the top 64 */
+    int64_t w = low / 64;
+    int s = (int)(low % 64);
+    uint64_t top = s ? (x[w] >> s) | (x[w + 1] << (64 - s)) : x[w];
+    int sticky = s ? (x[w] & ((1ULL << s) - 1)) != 0 : 0;
+    for (int64_t i = 0; i < w && !sticky; i++) sticky = x[i] != 0;
+    if (sticky) top |= 1;
+    if (low > 1100) return INFINITY;
+    return ldexp((double)top, (int)low);
+}
+
 /* A float's bits and back, for zink.config's compiled data (CONFIG.md §7.4). */
 static ZR_UNUSED uint64_t zr_f64_bits(double x) { uint64_t u; memcpy(&u, &x, 8); return u; }
 static ZR_UNUSED double zr_f64_of_bits(uint64_t u) { double x; memcpy(&x, &u, 8); return x; }

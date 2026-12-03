@@ -95,7 +95,7 @@ public root Ragged<T> {
         garbage = 0;
     }
 
-    // Element i's tag, a byte the program keeps with it: BigIntArray keeps a sign there.
+    // Element i's tag, a byte the program keeps with it, such as a sign.
     public u8 tag(i64 i) {
         return slots[0:count][i].tag;
     }

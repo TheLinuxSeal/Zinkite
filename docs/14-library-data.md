@@ -1,7 +1,8 @@
 # 14. The library: data
 
-This chapter is a reference for the library's data packages: random numbers, hashes,
-hexadecimal and base64, CSV, the parsed tree that every data format shares, and JSON. The
+This chapter is a reference for the library's data packages: random numbers, big integers,
+hashes, hexadecimal and base64, CSV, the parsed tree that every data format shares, and
+JSON. The
 conventions they keep, statuses for every failure and buffers the caller passes, are in
 [The library: files, processes, time and the command line](13-library-system.md#how-the-library-behaves).
 The design is in [`STDLIB.md` §8 and §9](../STDLIB.md#8-math-random-numbers-hashing-and-encoding-v1).
@@ -9,6 +10,7 @@ The design is in [`STDLIB.md` §8 and §9](../STDLIB.md#8-math-random-numbers-ha
 | Package | Import | What it holds |
 |---|---|---|
 | `zink.random` | `import zink.random.*;` | `random`, `Rng` |
+| `zink.bigint` | `import zink.bigint.*;` | `BigInt`, `BigIntArray` |
 | `zink.hash` | `import zink.hash.*;` | `hash`, `Crc32`, and a class for each SHA-2 and SHA-3 function |
 | `zink.encoding` | `import zink.encoding.*;` | `hex`, `base64`; `hex()` on bytes is in `zink.lang` |
 | `zink.csv` | `import zink.csv.*;` | `CsvReader`, `CsvWriter` |
@@ -123,6 +125,95 @@ void main() {
     println("a die: ${r.range(1, 7)}, a key: ${random.secureU64()}");
 }
 ```
+
+## Big integers: `zink.bigint`
+
+`BigInt` is an integer of any size, as long as memory allows. It declares its operators
+([Classes](06-classes.md#operators-a-class-declares)), so it reads like a number, and
+`BigInt.parse` reads one longer than any literal:
+
+```java
+import zink.bigint.*;
+
+void main() {
+    BigInt f = BigInt.factorial(25);
+    BigInt big = BigInt.parse("-123456789012345678901234567890");
+    BigInt x = f * 10 + big / 1000;
+    x += 1;
+    println("${f.text()} ${x.text()} ${x.hex()}");
+    println("${x > f} ${x % 2 == 1} ${big.abs().isqrt().text()} ${BigInt.of(2).pow(100).text()}");
+    BigInt q @err = x / BigInt.of(0);
+    println("${status.name(err)} ${q.text()}");
+}
+```
+
+```output
+15511210043330985984000000 31655311420964180938765434 1a2f45dee3f2fca8e0b47a
+true false 351364182882014 1267650600228229401496703205376
+DOMAIN 0
+```
+
+- **Making one**: `BigInt.of(x)` takes any integer type's value, and `BigInt.parse(text)`
+  reads decimal digits, or hex ones after `0x`, either after an optional `-` or `+`.
+  Anything else fails with `INVALID`. `BigInt.factorial(n)`, `BigInt.fibonacci(n)` and
+  `BigInt.choose(n, k)` give exact results where `math`'s, on the integer types, fail with
+  `RANGE`.
+- **Operators**: `+`, `-`, `*`, `/` and `%`, with a `BigInt` or an `i64` on either side, so
+  `x * 2 + 1` needs no conversion, and `+=` and the others. `/` and `%` truncate, as on the
+  integer types: `-7 / 2` is `-3`. Dividing by zero fails with `DOMAIN`, which stops the
+  program unless `@` reads it. `==` and `!=` take a `BigInt` or an `i64`, and `<`, `<=`, `>`
+  and `>=` compare two `BigInt`s, through `compareTo`.
+- **Methods**: `abs()`, `sign()`, `isZero()`, `pow(e)`, `isqrt()`, `gcd(o)`,
+  `modPow(e, m)`, `shiftLeft(n)`, `shiftRight(n)` (rounded down, as `>>` is) and
+  `bitLength()`. A negative exponent, shift or root fails with `INVALID`.
+- **Out**: `text()` gives the decimal digits and `hex()` the hex ones, each with a `-` for a
+  negative number. `${x}` alone is an error, as for any class value, so it's
+  `${x.text()}`. `toI64()`, `toU64()`, `toI128()` and `toU128()` fail with `RANGE` when the
+  number doesn't fit, and `toF64()` rounds to the nearest `f64`.
+- **Cost**: adding is linear in the number of digits, and multiplying, dividing and
+  converting to and from decimal are quadratic, which is fine to tens of thousands of
+  digits. The loops are C in the runtime, on 64-bit limbs.
+- **A `BigInt` is variable-size**, as a `u8[.]` is: `x += y` builds the sum and moves it
+  into `x`, and an array of them only grows at its end ([Memory and references](05-memory.md)).
+
+`BigIntArray` is the array of big integers to change, remove from and sort. `get` gives a
+copy, and `sort` moves only a small slot per number:
+
+```java
+import zink.bigint.*;
+
+void main() {
+    BigIntArray xs = new BigIntArray();
+    for (i64 n = 60; n <= 100; n += 20) {
+        xs.push(BigInt.fibonacci(n));
+        xs.push(-BigInt.of(n));
+    }
+    xs.set(1, BigInt.of(2).pow(70));
+    xs.remove(3);
+    xs.sort();
+    for (i64 i = 0; i < xs.len(); i++) {
+        println(xs.get(i).text());
+    }
+    println("sum ${xs.sum().text()}");
+}
+```
+
+```output
+-100
+1548008755920
+23416728348467685
+354224848179261915075
+1180591620717411303424
+sum 1534839887173030442004
+```
+
+- **Its methods** are `push`, `get`, `set`, `remove`, `clear`, `len()`, `sort()` and
+  `sum()`. It keeps the numbers' limbs end to end in one buffer, as `Ragged` keeps arrays
+  ([Collections](09-collections.md#arrays-of-arrays-ragged)), and reclaims the unused space
+  once it passes half the buffer.
+- **Not yet**: `&`, `|`, `^`, `~`, `<<` and `>>` on a `BigInt`, since a class can't declare
+  them yet, and `<` on `BigInt`s in a generic body bounded by `ordered`
+  ([What isn't there yet](15-not-yet.md)).
 
 ## Hashes: `zink.hash`
 

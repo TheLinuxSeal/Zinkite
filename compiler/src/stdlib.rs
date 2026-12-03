@@ -49,6 +49,8 @@ lib! {
     "zink.lang", "zink/lang/Failure.zn";
     "zink.lang", "zink/lang/Ragged.zn";
     "zink.lang", "zink/lang/RaggedIterator.zn";
+    "zink.bigint", "zink/bigint/BigInt.zn";
+    "zink.bigint", "zink/bigint/BigIntArray.zn";
     "zink.time", "zink/time/time.zn";
     "zink.time", "zink/time/Duration.zn";
     "zink.time", "zink/time/Instant.zn";

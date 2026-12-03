@@ -1,0 +1,493 @@
+package zink.bigint;
+
+// An integer of any size, as long as memory allows (STDLIB §10.4): a sign and a magnitude,
+// the magnitude u64 limbs, least significant first, with no zero limb at the top, so each
+// number has one representation, and zero, never negative, has none. A value is
+// variable-size, as a `T[.]` is: it's built once, and `x += y` builds a new one. The loops
+// over limbs are C in the runtime.
+public class BigInt implements ordered {
+    private bool neg;
+    private u64[.] limbs;
+
+    private static extern("zr_big_cmp") i32 cCmp(u64[:] a, u64[:] b);
+    private static extern("zr_big_add") void cAdd(u64[:] a, u64[:] b, u64[..>]& out);
+    private static extern("zr_big_sub") void cSub(u64[:] a, u64[:] b, u64[..>]& out);
+    private static extern("zr_big_mul") void cMul(u64[:] a, u64[:] b, u64[..>]& out);
+    private static extern("zr_big_divmod") void cDivMod(u64[:] a, u64[:] b, u64[..>]& q, u64[..>]& r);
+    private static extern("zr_big_shl") void cShl(u64[:] a, i64 k, u64[..>]& out);
+    private static extern("zr_big_shr") void cShr(u64[:] a, i64 k, u64[..>]& out);
+    private static extern("zr_big_bits") i64 cBits(u64[:] a);
+    private static extern("zr_big_text") void cText(u64[:] a, i32 hex, u8[..>]& out);
+    private static extern("zr_big_parse") u8 cParse(string text, i32 hex, u64[..>]& out);
+    private static extern("zr_big_f64") f64 cF64(u64[:] a);
+
+    // A number from its sign and its magnitude, which has no zero limb at the top: zero is
+    // never negative.
+    private static BigInt make(bool neg, u64[:] mag) {
+        return new BigInt(neg && mag.len > 0, mag);
+    }
+
+    // For BigIntArray, which keeps numbers as their parts.
+    static BigInt fromParts(bool neg, u64[:] mag) {
+        return make(neg, mag);
+    }
+
+    bool negative() {
+        return neg;
+    }
+
+    u64[:] magnitude() {
+        return limbs;
+    }
+
+    static i32 compareParts(bool an, u64[:] a, bool bn, u64[:] b) {
+        if (an != bn) {
+            return an ? -1 : 1;
+        }
+        i32 c = cCmp(a, b);
+        return an ? -c : c;
+    }
+
+    // ---------------------------------------------------------------- making one
+
+    // Any integer type's value: `BigInt.of(-5)`, `BigInt.of(u128.MAX)`.
+    public static <T implements int> BigInt of(T x) {
+        bool negative = x < 0;
+        // -(x + 1) fits T even for T.MIN, and is the magnitude less one.
+        u128 m = negative ? (u128) (-(x + 1)) + 1 : (u128) x;
+        u64[..>] mag = [];
+        if (m != 0) {
+            mag +> (u64) (m & 0xFFFF_FFFF_FFFF_FFFF);
+            if ((m >> 64) != 0) {
+                mag +> (u64) (m >> 64);
+            }
+        }
+        return make(negative, mag);
+    }
+
+    // Decimal digits, after an optional sign: "-12345678901234567890123"; or hex digits after
+    // `0x`: "0xff", "-0x1F". INVALID, and zero, for anything else: an empty text, a space,
+    // "1e3" or "1_000".
+    public static BigInt parse(string text) {
+        i64 at = 0;
+        bool negative = false;
+        if (text.len > 0 && (text[0] == '-' || text[0] == '+')) {
+            negative = text[0] == '-';
+            at = 1;
+        }
+        i32 hex = 0;
+        if (text.len - at > 2 && text[at] == '0' && (text[at + 1] == 'x' || text[at + 1] == 'X')) {
+            hex = 1;
+            at += 2;
+        }
+        u64[..>] mag = [];
+        u8 st = cParse(text[at:], hex, mag);
+        if (st != 0) {
+            return #status.INVALID make(false, []);
+        }
+        return make(negative, mag);
+    }
+
+    // ---------------------------------------------------------------- arithmetic
+
+    // The sum of two signed magnitudes.
+    private static BigInt sum(bool an, u64[:] a, bool bn, u64[:] b) {
+        u64[..>] out = [];
+        if (an == bn) {
+            cAdd(a, b, out);
+            return make(an, out);
+        }
+        if (cCmp(a, b) >= 0) {
+            cSub(a, b, out);
+            return make(an, out);
+        }
+        cSub(b, a, out);
+        return make(bn, out);
+    }
+
+    public overload(operators.ADD) BigInt plus(BigInt o) {
+        return sum(neg, limbs, o.neg, o.limbs);
+    }
+
+    public overload(operators.SUBTRACT) BigInt minus(BigInt o) {
+        return sum(neg, limbs, !o.neg, o.limbs);
+    }
+
+    public overload(operators.NEGATE) BigInt negate() {
+        return make(!neg, limbs);
+    }
+
+    public overload(operators.MULTIPLY) BigInt times(BigInt o) {
+        u64[..>] out = [];
+        cMul(limbs, o.limbs, out);
+        return make(neg != o.neg, out);
+    }
+
+    // The quotient, truncated toward zero, as `/` on the integer types: -7 / 2 is -3.
+    // DOMAIN, and zero, for a zero divisor.
+    public overload(operators.DIVIDE) BigInt div(BigInt o) {
+        if (o.limbs.len == 0) {
+            return #status.DOMAIN make(false, []);
+        }
+        u64[..>] q = [];
+        u64[..>] r = [];
+        cDivMod(limbs, o.limbs, q, r);
+        return make(neg != o.neg, q);
+    }
+
+    // The remainder, with the dividend's sign, as `%` on the integer types: -7 % 3 is -1.
+    // DOMAIN, and zero, for a zero divisor.
+    public overload(operators.REMAINDER) BigInt rem(BigInt o) {
+        if (o.limbs.len == 0) {
+            return #status.DOMAIN make(false, []);
+        }
+        u64[..>] q = [];
+        u64[..>] r = [];
+        cDivMod(limbs, o.limbs, q, r);
+        return make(neg, r);
+    }
+
+    public overload(operators.EQUALS) bool equals(BigInt o) {
+        return neg == o.neg && limbs == o.limbs;
+    }
+
+    // With an i64 on either side: `x + 1`, `2 * x`.
+    public overload(operators.ADD) BigInt plus(i64 o) {
+        return plus(BigInt.of(o));
+    }
+
+    public overload(operators.SUBTRACT) BigInt minus(i64 o) {
+        return minus(BigInt.of(o));
+    }
+
+    public overload(operators.MULTIPLY) BigInt times(i64 o) {
+        return times(BigInt.of(o));
+    }
+
+    public overload(operators.DIVIDE) BigInt div(i64 o) {
+        if (o == 0) {
+            return #status.DOMAIN make(false, []);
+        }
+        return div(BigInt.of(o));
+    }
+
+    public overload(operators.REMAINDER) BigInt rem(i64 o) {
+        if (o == 0) {
+            return #status.DOMAIN make(false, []);
+        }
+        return rem(BigInt.of(o));
+    }
+
+    public overload(operators.EQUALS) bool equals(i64 o) {
+        return equals(BigInt.of(o));
+    }
+
+    public overload(operators.ADD) static BigInt plus(i64 a, BigInt b) {
+        return BigInt.of(a).plus(b);
+    }
+
+    public overload(operators.SUBTRACT) static BigInt minus(i64 a, BigInt b) {
+        return BigInt.of(a).minus(b);
+    }
+
+    public overload(operators.MULTIPLY) static BigInt times(i64 a, BigInt b) {
+        return BigInt.of(a).times(b);
+    }
+
+    public overload(operators.DIVIDE) static BigInt div(i64 a, BigInt b) {
+        if (b.limbs.len == 0) {
+            return #status.DOMAIN make(false, []);
+        }
+        return BigInt.of(a).div(b);
+    }
+
+    public overload(operators.EQUALS) static bool equals(i64 a, BigInt b) {
+        return b.equals(a);
+    }
+
+    public overload(operators.REMAINDER) static BigInt rem(i64 a, BigInt b) {
+        if (b.limbs.len == 0) {
+            return #status.DOMAIN make(false, []);
+        }
+        return BigInt.of(a).rem(b);
+    }
+
+    // -1, 0 or 1, as this is below, equal to or above o: `<` and the others.
+    public i32 compareTo(BigInt o) {
+        return compareParts(neg, limbs, o.neg, o.limbs);
+    }
+
+    // -1, 0 or 1.
+    public i32 sign() {
+        if (limbs.len == 0) {
+            return 0;
+        }
+        return neg ? -1 : 1;
+    }
+
+    public bool isZero() {
+        return limbs.len == 0;
+    }
+
+    public BigInt abs() {
+        return make(false, limbs);
+    }
+
+    // This to the power e, 1 for e = 0. INVALID, and zero, for e < 0.
+    public BigInt pow(i64 e) {
+        if (e < 0) {
+            return #status.INVALID make(false, []);
+        }
+        BigInt result = BigInt.of(1);
+        BigInt base = make(neg, limbs);
+        i64 k = e;
+        while (k > 0) {
+            if ((k & 1) != 0) {
+                result = result * base;
+            }
+            k >>= 1;
+            if (k > 0) {
+                base = base * base;
+            }
+        }
+        return result;
+    }
+
+    // The largest r with r * r <= this, by Newton's method from above. INVALID, and zero,
+    // for a negative number.
+    public BigInt isqrt() {
+        if (neg) {
+            return #status.INVALID make(false, []);
+        }
+        if (limbs.len == 0) {
+            return make(false, []);
+        }
+        BigInt x = BigInt.of(1).shiftLeft((cBits(limbs) + 1) / 2);
+        while (true) {
+            BigInt y = (x + make(false, limbs) / x).shiftRight(1);
+            if (y >= x) {
+                return x;
+            }
+            x = y;
+        }
+    }
+
+    // The greatest common divisor, never negative: 0 for gcd(0, 0).
+    public BigInt gcd(BigInt o) {
+        BigInt a = make(false, limbs);
+        BigInt b = make(false, o.limbs);
+        while (!b.isZero()) {
+            BigInt t = a % b;
+            a = b;
+            b = t;
+        }
+        return a;
+    }
+
+    // This to the power e, modulo m, in 0 to m - 1. INVALID, and zero, for m < 1 or e < 0.
+    public BigInt modPow(BigInt e, BigInt m) {
+        if (m.sign() <= 0 || e.neg) {
+            return #status.INVALID make(false, []);
+        }
+        BigInt base = make(neg, limbs) % m;
+        if (base.neg) {
+            base = base + m;
+        }
+        BigInt result = BigInt.of(1) % m;
+        i64 bits = cBits(e.limbs);
+        for (i64 i = 0; i < bits; i++) {
+            if (((e.limbs[i / 64] >> (i % 64)) & 1) != 0) {
+                result = result * base % m;
+            }
+            if (i + 1 < bits) {
+                base = base * base % m;
+            }
+        }
+        return result;
+    }
+
+    // This times 2^n. INVALID, and zero, for n < 0.
+    public BigInt shiftLeft(i64 n) {
+        if (n < 0) {
+            return #status.INVALID make(false, []);
+        }
+        u64[..>] out = [];
+        cShl(limbs, n, out);
+        return make(neg, out);
+    }
+
+    // This divided by 2^n, rounded down, as `>>` on a negative integer does: -5 >> 1 is -3.
+    // INVALID, and zero, for n < 0.
+    public BigInt shiftRight(i64 n) {
+        if (n < 0) {
+            return #status.INVALID make(false, []);
+        }
+        u64[..>] out = [];
+        if (!neg) {
+            cShr(limbs, n, out);
+            return make(false, out);
+        }
+        // -((|x| - 1) >> n) - 1
+        u64[..>] less = [];
+        cSub(limbs, [1], less);
+        cShr(less, n, out);
+        u64[..>] more = [];
+        cAdd(out, [1], more);
+        return make(true, more);
+    }
+
+    // The number of bits in the magnitude: 0 for zero, 8 for 255 and for -255.
+    public i64 bitLength() {
+        return cBits(limbs);
+    }
+
+    // ---------------------------------------------------------------- conversions
+
+    // The value as an i64: RANGE, and 0, when it doesn't fit.
+    public i64 toI64() {
+        if (limbs.len == 0) {
+            return 0;
+        }
+        if (limbs.len > 1) {
+            return #status.RANGE 0;
+        }
+        u64 m = limbs[0];
+        if (!neg && m <= (u64) i64.MAX) {
+            return (i64) m;
+        }
+        if (neg && m <= (u64) i64.MAX) {
+            return -((i64) m);
+        }
+        if (neg && m == (u64) i64.MAX + 1) {
+            return i64.MIN;
+        }
+        return #status.RANGE 0;
+    }
+
+    // The value as a u64: RANGE, and 0, when it doesn't fit.
+    public u64 toU64() {
+        if (limbs.len == 0) {
+            return 0;
+        }
+        if (neg || limbs.len > 1) {
+            return #status.RANGE 0;
+        }
+        return limbs[0];
+    }
+
+    // The value as an i128: RANGE, and 0, when it doesn't fit.
+    public i128 toI128() {
+        if (limbs.len == 0) {
+            return 0;
+        }
+        if (limbs.len > 2) {
+            return #status.RANGE 0;
+        }
+        u128 m = (u128) limbs[0];
+        if (limbs.len == 2) {
+            m = m | ((u128) limbs[1] << 64);
+        }
+        if (m <= (u128) i128.MAX) {
+            return neg ? -((i128) m) : (i128) m;
+        }
+        if (neg && m == (u128) i128.MAX + 1) {
+            return i128.MIN;
+        }
+        return #status.RANGE 0;
+    }
+
+    // The value as a u128: RANGE, and 0, when it doesn't fit.
+    public u128 toU128() {
+        if (limbs.len == 0) {
+            return 0;
+        }
+        if (neg || limbs.len > 2) {
+            return #status.RANGE 0;
+        }
+        u128 m = (u128) limbs[0];
+        if (limbs.len == 2) {
+            m = m | ((u128) limbs[1] << 64);
+        }
+        return m;
+    }
+
+    // The nearest f64, ties to even; an infinity past the largest.
+    public f64 toF64() {
+        f64 m = cF64(limbs);
+        return neg ? -m : m;
+    }
+
+    // Decimal digits, with a `-` for a negative number: "-12345678901234567890123". Quadratic
+    // in the number of digits, which is fine to tens of thousands.
+    public u8[.] text() {
+        u8[..>] out = [];
+        if (neg) {
+            out +> '-';
+        }
+        cText(limbs, 0, out);
+        return out;
+    }
+
+    // Lowercase hex digits, with a `-` for a negative number and no prefix: "-1f".
+    public u8[.] hex() {
+        u8[..>] out = [];
+        if (neg) {
+            out +> '-';
+        }
+        cText(limbs, 1, out);
+        return out;
+    }
+
+    // ---------------------------------------------------------------- combinatorics
+
+    // n!, 1 for 0. INVALID, and zero, for n < 0.
+    public static BigInt factorial(i64 n) {
+        if (n < 0) {
+            return #status.INVALID make(false, []);
+        }
+        BigInt r = BigInt.of(1);
+        for (i64 i = 2; i <= n; i++) {
+            r = r * i;
+        }
+        return r;
+    }
+
+    // F(n), with F(0) = 0 and F(1) = 1, by fast doubling: F(2k) = F(k)(2F(k+1) - F(k)) and
+    // F(2k+1) = F(k)^2 + F(k+1)^2. INVALID, and zero, for n < 0.
+    public static BigInt fibonacci(i64 n) {
+        if (n < 0) {
+            return #status.INVALID make(false, []);
+        }
+        BigInt a = BigInt.of(0);
+        BigInt b = BigInt.of(1);
+        for (i64 bit = 62; bit >= 0; bit--) {
+            BigInt c = a * (b * 2 - a);
+            BigInt d = a * a + b * b;
+            if (((n >> bit) & 1) != 0) {
+                a = d;
+                b = c + d;
+            } else {
+                a = c;
+                b = d;
+            }
+        }
+        return a;
+    }
+
+    // C(n, k), the ways to choose k of n, 0 for k > n. INVALID, and zero, for a negative n
+    // or k.
+    public static BigInt choose(i64 n, i64 k) {
+        if (n < 0 || k < 0) {
+            return #status.INVALID make(false, []);
+        }
+        if (k > n) {
+            return make(false, []);
+        }
+        i64 j = k < n - k ? k : n - k;
+        BigInt r = BigInt.of(1);
+        for (i64 i = 1; i <= j; i++) {
+            r = r * (n - j + i) / i;
+        }
+        return r;
+    }
+}

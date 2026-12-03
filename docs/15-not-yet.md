@@ -609,9 +609,10 @@ void main() {
 true
 ```
 
-- **The order of a class that `implements ordered`** (not built). `a < b` on two class
-  values, `sort()`, `max()` and `min()` on an array of them are refused, and `max(a, b)`
-  makes C that doesn't compile. Call `compareTo` in a comparator:
+- **The order of a class that `implements ordered`**, beyond `<` (not built). `a < b` and
+  the others on two class values call `compareTo`, but `sort()`, `max()` and `min()` on an
+  array of them are refused, `max(a, b)` makes C that doesn't compile, and so does `<` in a
+  generic body instantiated with the class. Sort with a comparator:
 
 ```java
 class Version implements ordered {
@@ -630,7 +631,7 @@ void main() {
     Version[..>] vs = [];
     vs +> new Version(1, 10);
     vs +> new Version(1, 2);
-    vs.sort((Version a, Version b) => a.compareTo(b) < 0);
+    vs.sort((Version a, Version b) => a < b);
     for (Version& v : vs) {
         println("${v.major}.${v.minor}");
     }
@@ -832,6 +833,10 @@ undecided, and what is not built of the rules ([Memory and references](05-memory
   works on a `Vec3` of your own.
 - **The `arithmetic` bound**, `<T implements arithmetic>`, for generic code using `+` on
   numbers and on classes that declare it (DESIGN §10.1).
+- **Bitwise operators a class declares**: `&`, `|`, `^`, `~`, `<<` and `>>` can't be
+  declared with `overload` yet (DESIGN §6.7), so `BigInt` shifts with `shiftLeft` and
+  `shiftRight`, and has no bitwise operations
+  ([The library: data](14-library-data.md#big-integers-zinkbigint)).
 - **Embedding a file at compile time**, such as a SPIR-V shader.
 - **Where `vendor.*` packages come from**: shipped with the compiler or fetched on first
   use. None exists yet, and `import vendor.sdl3.*;` is accepted with no warning and brings in
@@ -917,7 +922,6 @@ type-checked ``, and a program that uses a name from it doesn't compile to C.
 | `zink.glob` | `glob.match` and `fs.glob` (same section) |
 | `zink.net` | TCP, then UDP, name lookup, an HTTP/1.1 client ([STDLIB §10.1](../STDLIB.md#101-networking-zinknet)) |
 | `zink.compress` | gzip, deflate and zlib, then zstd ([STDLIB §10.2](../STDLIB.md#102-compression-zinkcompress)) |
-| `zink.bigint` | `BigInt`, variable-size ([STDLIB §10.4](../STDLIB.md#104-big-integers-zinkbigint)) |
 | `zink.test` | `assertEq` and the others, and `zink test` ([STDLIB §10.5](../STDLIB.md#105-tests-zinktest)) |
 | `vendor.glfw`, `vendor.sdl3`, `vendor.gl`, `vendor.vulkan` | bindings for windows, input and the GPU ([STDLIB §10.6](../STDLIB.md#106-graphics-vendorglfw-vendorsdl3-vendorgl-vendorvulkan)); not standard library, and no warning |
 

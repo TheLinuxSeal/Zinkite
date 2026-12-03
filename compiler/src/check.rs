@@ -113,6 +113,7 @@ pub enum NameRes {
     CConst(i128),
 }
 
+#[derive(Clone)]
 pub struct CallFact {
     pub origin: Origin,
     pub name: String,
@@ -1125,8 +1126,9 @@ impl<'p, 'a> Checker<'p, 'a> {
         let lo = ints
             .iter()
             .map(|&p| {
+                // -2^(bits - 1), written so i128's doesn't overflow.
                 if signed(p) {
-                    -(1i128 << (bits(p) - 1))
+                    -1i128 << (bits(p) - 1)
                 } else {
                     0
                 }
@@ -4599,6 +4601,8 @@ impl<'p, 'a> Checker<'p, 'a> {
                 let ordering = !matches!(op, Eq | Ne);
                 if let Err(m) = self.comparable(&a, &b, ordering) {
                     self.err(span, m);
+                } else if ordering {
+                    self.compare_classes(op, l, &a, r, span, consumed);
                 }
                 Ty::bool()
             }
@@ -4872,7 +4876,7 @@ impl<'p, 'a> Checker<'p, 'a> {
                 left,
                 op.symbol(),
                 op.name(),
-                class,
+                if op == OpKind::Equals { "bool" } else { class },
                 left,
                 class,
                 if declared.is_empty() {
@@ -4950,6 +4954,85 @@ impl<'p, 'a> Checker<'p, 'a> {
             span,
         };
         self.facts.operators.insert(key(span), call);
+    }
+
+    /// `a < b` on values of an ordered class, recorded as `a.compareTo(b) < 0` (DESIGN
+    /// §10.1). The call is at the operator's own span, between the operands, with a copy of
+    /// its fact at the comparison's, where the passes that count calls look.
+    fn compare_classes(
+        &mut self,
+        op: BinOp,
+        l: &Expr,
+        a: &Ty,
+        r: &Expr,
+        span: Span,
+        consumed: bool,
+    ) {
+        let Some((c, cargs)) = self.class_operand(a) else {
+            return;
+        };
+        let prog = self.prog;
+        let ms: Vec<&MethodInfo> = prog.classes[c]
+            .methods
+            .iter()
+            .filter(|m| m.name == "compareTo" && !m.is_static && m.params.len() == 1)
+            .collect();
+        if ms.is_empty() {
+            return;
+        }
+        let sigs = self.method_sigs(c, &cargs, &ms);
+        let at = Span {
+            start: l.span.end,
+            end: r.span.start,
+        };
+        let b = self.facts.types.get(&key(r.span)).cloned();
+        let t = self.choose(
+            "`compareTo`",
+            sigs,
+            false,
+            vec![b],
+            vec![Some(r)],
+            vec![r.span],
+            at,
+            consumed,
+        );
+        let Some(fact) = self.facts.calls.get(&key(at)).cloned() else {
+            return;
+        };
+        self.facts.calls.insert(key(span), fact);
+        self.facts.types.insert(key(at), t);
+        let call = Expr {
+            kind: E::Call {
+                callee: Box::new(Expr {
+                    kind: E::Member {
+                        expr: Box::new(l.clone()),
+                        name: ast::Ident {
+                            name: "compareTo".into(),
+                            span: at,
+                        },
+                    },
+                    span: at,
+                }),
+                args: vec![ast::Arg {
+                    marked: false,
+                    expr: r.clone(),
+                }],
+            },
+            span: at,
+        };
+        let zero = Expr {
+            kind: E::Int {
+                value: 0,
+                suffix: None,
+            },
+            span: at,
+        };
+        let kind = E::Binary {
+            op,
+            lhs: Box::new(call),
+            rhs: Box::new(zero),
+        };
+        self.facts.operators.insert(key(span), Expr { kind, span });
     }
 
     /// Wraps the call an operator recorded at `span`: `!a.equals(b)` for `!=`, and
@@ -8058,7 +8141,12 @@ pub(crate) fn article(shown: &str) -> &'static str {
 pub fn may_be_operator(e: &Expr) -> bool {
     use ast::BinOp::*;
     match &e.kind {
-        E::Binary { op, .. } => matches!(op, Add | Sub | Mul | Div | Rem | Eq | Ne),
+        E::Binary { op, .. } => {
+            matches!(
+                op,
+                Add | Sub | Mul | Div | Rem | Eq | Ne | Lt | Le | Gt | Ge
+            )
+        }
         E::Unary { op, .. } => *op == UnaryOp::Neg,
         E::Assign { op, .. } => matches!(
             op,

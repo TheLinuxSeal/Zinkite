@@ -9437,3 +9437,278 @@ void main() {
         r.stdout
     );
 }
+
+/// `BigInt` (STDLIB §10.4): its operators, with `i64` on either side, conversions, text,
+/// statuses, and the division cases where Knuth's algorithm D adds the divisor back, found
+/// by search; the results are Python's.
+#[test]
+fn big_integers_compute_exactly() {
+    prints(
+        r#"
+import zink.bigint.*;
+
+void divide(string u, string v) {
+    BigInt q = BigInt.parse(u) / BigInt.parse(v);
+    BigInt r = BigInt.parse(u) % BigInt.parse(v);
+    println("${q.hex()} ${r.hex()}");
+}
+
+void main() {
+    BigInt a = BigInt.parse("12345678901234567890123");
+    BigInt f = BigInt.factorial(30);
+    println("${a.text()} ${a.hex()} ${f.text()}");
+    println("${(f / a).text()} ${(f % a).text()} ${(-f / a).text()} ${(f - a * 2).text()}");
+    println("${BigInt.fibonacci(100).text()} ${BigInt.choose(100, 50).text()}");
+    println("${(BigInt.of(2).pow(200) + 1).text()} ${BigInt.of(10).pow(40).isqrt().text()}");
+    println("${a < f} ${f > a} ${a <= a} ${a == a} ${a != f} ${(-7 / BigInt.of(2)).text()} ${(BigInt.of(-7) % 3).text()}");
+    BigInt x = BigInt.of(0);
+    BigInt y = BigInt.of(1);
+    println("${(x * x + y * y).text()} ${(y * 3 - y * 2).text()} ${BigInt.of(-9).shiftRight(3).text()}");
+    println("${BigInt.of(i64.MIN).text()} ${BigInt.of(u128.MAX).text()} ${BigInt.of(i128.MIN).toI128()}");
+    BigInt z = BigInt.of(0);
+    BigInt q1 @s1 = BigInt.of(5) / z;
+    BigInt q2 @s2 = 5 % z;
+    BigInt p @s3 = BigInt.parse("12a");
+    i64 big @s4 = (BigInt.of(i64.MAX) + 1).toI64();
+    println("${status.name(s1)} ${status.name(s2)} ${status.name(s3)} ${status.name(s4)} ${q1 == 0} ${p.text()}");
+    println("${BigInt.parse("-0x1F").text()} ${BigInt.parse("+5").text()} ${z.hex()} ${(-z).sign()}");
+    println("${BigInt.parse("9007199254740993").toF64()} ${BigInt.of(2).pow(1024).toF64()}");
+    BigInt acc = BigInt.of(1);
+    for (i64 i = 0; i < 100; i++) {
+        acc *= 3;
+        acc -= 1;
+    }
+    acc %= BigInt.of(10).pow(30);
+    println("${acc.text()} ${0 == acc}");
+    divide("0x80000000000000007fffffffffffffffffffffffffffffff00000000000000010000000000000001", "0xffffffffffffffff0000000000000001ffffffffffffffff");
+    divide("0xfffffffffffffffe000000000000000200000000000000027ffffffffffffffffffffffffffffffffffffffffffffffe", "0xffffffffffffffff0000000000000001fffffffffffffffe8000000000000001");
+    divide("0x7fffffffffffffff000000000000000000000000000000018000000000000001ffffffffffffffff", "0x7fffffffffffffff000000000000000000000001000000000000000000000000");
+    divide("0xffffffffffffffff0000000100000000000000000000000280000000000000010000000000000002", "0xffffffff0000000000000000ffffffffffffffff8000000000000001");
+    divide("0x7fffffffffffffff000000000000000080000000000000010000000000000000fffffffffffffffeffffffffffffffff", "0x80000000000000000000000000000000ffffffffffffffff");
+    divide("0xfffffffffffffffe00000000000000017fffffffffffffffffffffffffffffff8000000000000000000000010000000000000000ffffffff", "0x1ffffffffffffffffffffffffffffffff7fffffffffffffff");
+}
+"#,
+        "12345678901234567890123 29d42b64e76714244cb 265252859812191058636308480000000\n\
+         21485481838 1935954455292783913926 -21485481838 265252859787499700833839344219754\n\
+         354224848179261915075 100891344545564193334812497256\n\
+         1606938044258990275541962092341162602522202993782792835301377 100000000000000000000\n\
+         true true true true true -3 -1\n\
+         1 1 -2\n\
+         -9223372036854775808 340282366920938463463374607431768211455 -170141183460469231731687303715884105728\n\
+         DOMAIN DOMAIN INVALID RANGE true 0\n\
+         -31 5 0 0\n\
+         9007199254740992.0 Infinity\n\
+         518230564882810636351053761001 false\n\
+         8000000000000000ffffffffffffffff fffffffffffffffc80000000000000040000000000000000\n\
+         fffffffffffffffeffffffffffffffff 4ffffffffffffffff7fffffffffffffff7fffffffffffffff\n\
+         ffffffffffffffff 7ffffffffffffffeffffffff000000018000000100000001ffffffffffffffff\n\
+         100000000ffffffffffffffff fffffffe0000000080000003fffffffeffffffff8000000000000003\n\
+         fffffffffffffffdffffffffffffffff0000000000000007 7ffffffffffffffffffffffffffffff70000000000000006\n\
+         7fffffffffffffff0000000000000000dfffffffffffffffffffffffffffffff f000000000000000e0000000ffffffff80000000fffffffe\n",
+    );
+}
+
+/// `BigInt`'s arithmetic on 2000 pairs of up to six limbs, many of them a limb's edge
+/// values, under ASan and UBSan: `q * b + r == a` with `|r| < |b|`, shifts against powers of
+/// two, `isqrt`, `gcd` and text round trips, and a checksum of the results, Python's.
+#[test]
+fn big_integer_arithmetic_holds_its_identities() {
+    let text = r#"
+
+u64 seed = 88172645463325252;
+
+u64 next() {
+    seed ^= seed << 13;
+    seed ^= seed >> 7;
+    seed ^= seed << 17;
+    return seed;
+}
+
+// A number of 0 to 6 limbs, each random or one of the values at a limb's edges, often
+// negative.
+BigInt operand() {
+    u64[.8] edges = [0, 1, u64.MAX, u64.MAX - 1, 1 << 63, (1 << 63) - 1, (1 << 32) - 1, 1 << 32];
+    BigInt n = BigInt.of(0);
+    i64 limbs = (i64) (next() % 7);
+    for (i64 i = 0; i < limbs; i++) {
+        u64 r = next();
+        u64 limb = r % 3 == 0 ? edges[(i64) (r >> 8) % 8] : next();
+        n = n.shiftLeft(64) + BigInt.of(limb);
+    }
+    return next() % 2 == 0 ? -n : n;
+}
+
+void fail(string what, BigInt a, BigInt b) {
+    println("${what} fails for ${a.text()} and ${b.text()}");
+}
+
+void main() {
+    BigInt check = BigInt.of(0);
+    BigInt m = BigInt.of(2).pow(127) - 1;
+    for (i64 i = 0; i < 2000; i++) {
+        BigInt a = operand();
+        BigInt b = operand();
+        if (a + b - b != a || a - b != -(b - a) || a * b != b * a) {
+            fail("+ - *", a, b);
+        }
+        if (!b.isZero()) {
+            BigInt q = a / b;
+            BigInt r = a % b;
+            if (q * b + r != a || r.abs() >= b.abs() || (!r.isZero() && r.sign() != a.sign())) {
+                fail("/ %", a, b);
+            }
+            if (a * b / b != a) {
+                fail("a * b / b", a, b);
+            }
+            check = (check * 31 + q + r) % m;
+        }
+        i64 k = (i64) (next() % 200);
+        if (a.shiftLeft(k).shiftRight(k) != a || a.shiftLeft(k) != a * BigInt.of(2).pow(k)) {
+            fail("shifts", a, b);
+        }
+        if (BigInt.parse(a.text()) != a) {
+            fail("text", a, b);
+        }
+        BigInt s = a.abs().isqrt();
+        if (s * s > a.abs() || (s + 1) * (s + 1) <= a.abs()) {
+            fail("isqrt", a, b);
+        }
+        BigInt g = a.gcd(b);
+        if (!g.isZero() && (a % g != 0 || b % g != 0)) {
+            fail("gcd", a, b);
+        }
+        check = (check * 31 + a * b) % m;
+    }
+    println(check.text());
+}
+"#;
+    let Some(exe) = build_with(
+        &format!("import zink.bigint.*;\n{}", text),
+        "bigint_identities",
+        &["-fsanitize=address,undefined", "-fno-sanitize-recover=all"],
+    ) else {
+        eprintln!("cc can't build with ASan here; skipped");
+        return;
+    };
+    let r = exec(&exe, &[]);
+    assert_eq!(
+        (r.stdout.as_str(), r.stderr.as_str(), r.code),
+        ("-151144281724121420706551879152624742017\n", "", 0)
+    );
+}
+
+/// Random pushes, sets, removes, sorts and clears of a `BigIntArray`, under ASan and UBSan,
+/// against a Python list given the same edits: it compacts 241 times.
+#[test]
+fn big_integer_array_matches_python_through_random_edits() {
+    let text = r#"
+
+u64 seed = 2463534242;
+
+u64 next() {
+    seed ^= seed << 13;
+    seed ^= seed >> 7;
+    seed ^= seed << 17;
+    return seed;
+}
+
+BigInt operand() {
+    BigInt n = BigInt.of(0);
+    i64 limbs = (i64) (next() % 5);
+    for (i64 i = 0; i < limbs; i++) {
+        n = n.shiftLeft(64) + BigInt.of(next());
+    }
+    return next() % 2 == 0 ? -n : n;
+}
+
+void main() {
+    BigIntArray xs = new BigIntArray();
+    BigInt m = BigInt.of(2).pow(89) - 1;
+    for (i64 step = 0; step < 6000; step++) {
+        u64 r = next() % 100;
+        // Pushes win early on, edits later, so the array grows, then churns.
+        u64 pushes = step % 2000 < 1000 ? 50 : 20;
+        if (xs.len() == 0 || r < pushes) {
+            xs.push(operand());
+        } else if (r < 75) {
+            // In a local first: C evaluates arguments in no set order.
+            i64 at = (i64) (next() % (u64) xs.len());
+            xs.set(at, operand());
+        } else if (r < 98) {
+            xs.remove((i64) (next() % (u64) xs.len()));
+        } else if (r < 99) {
+            xs.sort();
+        } else if (next() % 4 == 0) {
+            xs.clear();
+        }
+        if (step % 500 == 499) {
+            BigInt check = BigInt.of(0);
+            for (i64 i = 0; i < xs.len(); i++) {
+                check = (check + xs.get(i) * (i + 1)) % m;
+            }
+            println("${xs.len()} ${check.text()} ${xs.sum().text()}");
+        }
+    }
+}
+"#;
+    let Some(exe) = build_with(
+        &format!("import zink.bigint.*;\n{}", text),
+        "bigint_array",
+        &["-fsanitize=address,undefined", "-fno-sanitize-recover=all"],
+    ) else {
+        eprintln!("cc can't build with ASan here; skipped");
+        return;
+    };
+    let r = exec(&exe, &[]);
+    let want = [
+        "145 -129545712060723935150962011 -637387581881161464560668882105412495960227226921100248030647902598279955609608",
+        "261 38889082277463479942124955 189195298978319378682475956705132085662719969915379678350284090003952985799340",
+        "3 -149370807625848352317004361 -26148282423830479524183491069700216481567114292670604574239780064313421487660",
+        "2 353398104551423061444937719 258786390211232521445287407618051543976",
+        "100 -270930162907532599790927434 382348479313234001051579201374816796212105181895675672498277443501886045676231",
+        "235 374643143692238131944276207 -605350885752000266570312417716260426371001427173040345707801088458191602243809",
+        "4 -553654306887718164807975546 -3338119966133551861899292256429661525375753707299758393635",
+        "2 61373495646922835215249086 70142090907032541912997439052871237457618938819560895582970407893928456279587",
+        "5 -296886633428914867431618191 22592015700335322990684897590474180899660190207701174123894067594442594661093",
+        "67 27171987973118040722739863 -21805380658878714584902866491726728168901334245920303207932995068139370235898",
+        "50 -126924906122036865164829494 219645748972743983463374514062806011032174900696303129995358093123541431147352",
+        "47 -280307576624154784173839556 26924729697138504264755351795476974917376905597245163807449313991650655878057",
+    ];
+    assert_eq!((r.stderr.as_str(), r.code), ("", 0));
+    assert_eq!(r.stdout.lines().collect::<Vec<_>>(), want);
+}
+
+/// `<`, `<=`, `>` and `>=` on values of an ordered class call its `compareTo` (DESIGN
+/// §10.1), once each, with each operand evaluated once.
+#[test]
+fn comparing_ordered_class_values_calls_compare_to() {
+    prints(
+        r#"
+class Version implements ordered {
+    i64 major;
+    i64 minor;
+
+    i32 compareTo(Version o) {
+        print("c");
+        if (major != o.major) {
+            return major < o.major ? -1 : 1;
+        }
+        return minor < o.minor ? -1 : minor > o.minor ? 1 : 0;
+    }
+}
+
+Version v(i64 a, i64 b) {
+    print("v");
+    return new Version(a, b);
+}
+
+void main() {
+    Version a = new Version(1, 2);
+    Version b = new Version(1, 10);
+    println(" ${a < b} ${a <= b} ${a > b} ${a >= b} ${b >= b}");
+    println(" ${v(1, 0) < v(2, 0)}");
+}
+"#,
+        "ccccc true true false false true\nvvc true\n",
+    );
+}

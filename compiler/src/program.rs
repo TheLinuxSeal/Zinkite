@@ -1359,15 +1359,10 @@ impl<'a> Program<'a> {
                 OpKind::Negate if is_static || !params.is_empty() => Some(
                     "`NEGATE` is a method with no parameter, `-x` being `x.negate()`".to_string(),
                 ),
-                OpKind::Equals
-                    if is_static || params.len() != 1 || !own(&params[0]) || *ret != Ty::bool() =>
-                {
-                    Some(format!(
-                        "`EQUALS` is a method with one parameter of `{}`, returning `bool`",
-                        class.name
-                    ))
+                OpKind::Equals if *ret != Ty::bool() => {
+                    Some("`EQUALS` returns `bool`, `a != b` being its negation".to_string())
                 }
-                OpKind::Negate | OpKind::Equals => None,
+                OpKind::Negate => None,
                 _ if is_static && (params.len() != 2 || !(own(&params[0]) || own(&params[1]))) => {
                     Some(format!(
                         "a `static` `{}` has two parameters, the operands, one of them a `{}`",

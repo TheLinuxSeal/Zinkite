@@ -831,7 +831,7 @@ Vec3 q = 2.0 * -p;            // Vec3.scaled(2.0, p.negate())
 | `DIVIDE` | `a / b` | the same |
 | `REMAINDER` | `a % b` | the same |
 | `NEGATE` | `-a` | a method with no parameter |
-| `EQUALS` | `a == b`, and `a != b` as its negation | a method with one parameter of the class, returning `bool` |
+| `EQUALS` | `a == b`, and `a != b` as its negation | as `ADD`, returning `bool`: `x == 0` on a `BigInt` takes an `i64` |
 
 - **`overload(operators.X)` is a modifier**, written with the others before the result type, as `extern("...")` is (`GRAMMAR.md` §4). `operators.ADD` is part of the modifier, not a value, so `overload` and `operators` stay names a program can use elsewhere. The method keeps its name, and can still be called by it: `pos.add(vel)`.
 - **Which methods**: a plain class's, not a root's, an interface's or an enum's. Not `mut`, since an operator gives a new value; not generic; its parameters are values, with no `&` or `?`, and it returns a value. A `static` one on a generic class isn't compiled yet.
@@ -1550,6 +1550,7 @@ A width alone allows what `number` does, and `&` with a kind narrows it: `bits64
   if (installed < required) { ... }
   Version newest @none = versions.max();       // STDLIB.md §7.1
   ```
+  - **As built** (2026-12-02): outside generic code, the checker records `a < b` on two values of the class as `a.compareTo(b) < 0`, as it records a declared operator's call (§6.7), so each operand is evaluated once. `<` in a generic body instantiated with a class, and `sort()`, `max()` and `min()` on an array of one, aren't compiled yet.
 - **`hashable` is worked out from the fields** (§4.14). A class can't opt in or out. Floats aren't `hashable`, since NaN isn't equal to itself.
 - **How built-in values are ordered**: numbers by value, `false` before `true`, strings byte by byte (so UTF-8 text sorts by code point), and enums in declaration order. So `a.word < b.word` compares two strings directly.
 - **Floats are `ordered`, and `<` on them stays IEEE 754**: every comparison with NaN is false. `sort`, `min`, `max` and the binary searches (`STDLIB.md` §7.1) use a total order instead, which puts NaN last, so a NaN can't break a sort.

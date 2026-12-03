@@ -2628,7 +2628,7 @@ fn an_operator_method_is_declared_as_its_operator_takes() {
     );
     rejects(
         &class("overload(operators.EQUALS) i64 eq(V o) { return 0; }"),
-        "`EQUALS` is a method with one parameter of `V`, returning `bool`",
+        "`EQUALS` returns `bool`",
     );
     rejects(
         &class("overload(operators.ADD) static V add(i64 x, i64 y) { return new V(x + y); }"),

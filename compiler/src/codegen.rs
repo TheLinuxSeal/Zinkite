@@ -581,6 +581,36 @@ impl<'p, 'a> Gen<'p, 'a> {
         }
     }
 
+    /// A call's variable-size record, built on the callee's data stack, copied to the
+    /// scratch stack, where it lasts to the end of its statement; `code` gives a pointer
+    /// to it, or a result holding one when it `fails`.
+    pub(super) fn record_result(
+        &mut self,
+        code: String,
+        r: &Ty,
+        fails: bool,
+        span: Span,
+    ) -> String {
+        self.used_scratch = true;
+        let sz = self.size_fn(r, span);
+        let s = self.cty(r, span);
+        if fails {
+            format!(
+                "({{ __typeof__({c}) _rv = {c}; _rv.v = ({s} *)zr_scratch_copy(_rv.v, (size_t){sz}((const uint8_t *)_rv.v)); _rv; }})",
+                c = code,
+                s = s,
+                sz = sz
+            )
+        } else {
+            format!(
+                "({{ {s} *_rp = {c}; ({s} *)zr_scratch_copy(_rp, (size_t){sz}((const uint8_t *)_rp)); }})",
+                c = code,
+                s = s,
+                sz = sz
+            )
+        }
+    }
+
     /// The local array a function returns by name, to build in its caller's `_dst`: the
     /// first one a `return` names, if it isn't a parameter. Only one, since two arrays
     /// can't share the space.
@@ -3138,10 +3168,16 @@ impl<'p, 'a> Gen<'p, 'a> {
 
     fn is_place(&self, e: &Expr) -> bool {
         match &e.kind {
-            E::Ident(_) => matches!(
-                self.facts.names.get(&key(e.span)),
-                Some(NameRes::Local(_) | NameRes::Field(..))
-            ),
+            E::Ident(_) => match self.facts.names.get(&key(e.span)) {
+                Some(NameRes::Local(_)) => true,
+                // A variable-size field named in its class's method, as `limbs` is, makes
+                // `this` variable-size, so it's found from the record's bytes too.
+                Some(NameRes::Field(c, i)) => {
+                    self.prog.classes[*c].fields[*i].is_static
+                        || !self.vs(&settle(self.ty(e).unref()))
+                }
+                _ => false,
+            },
             // A variable-size field of a variable-size record, as `r.nums` or `it.sku`, is
             // found from the record's bytes, a value rather than a place; what it views is
             // still the record's.
@@ -3290,6 +3326,11 @@ impl<'p, 'a> Gen<'p, 'a> {
                 let c = self.cond(cond);
                 let a = self.expr(then, want);
                 let b = self.expr(els, want);
+                // A variable-size record is read where it is, through a pointer, since a
+                // `?:` of structs isn't a place: `neg ? -n : n`.
+                if self.vs_class(&settle(want.unref())) {
+                    return format!("(*({} ? &({}) : &({})))", c, a, b);
+                }
                 return format!("({} ? {} : {})", c, a, b);
             }
             E::Paren(x) => return self.expr(x, want),
@@ -5819,6 +5860,11 @@ impl<'p, 'a> Gen<'p, 'a> {
                 }
                 let mut code = format!("{}({})", fname, cargs.join(", "));
                 if into && self.vs_class(&r) {
+                    // One built on the callee's own data stack, which its next call reuses,
+                    // is copied to the scratch stack, as an array is: `a * a + b * b`.
+                    if direct.is_none() {
+                        code = self.record_result(code, &r, fails, e.span);
+                    }
                     // A pointer to the record, read as the record itself.
                     if !fails {
                         code = format!("(*({}))", code);
@@ -5909,6 +5955,12 @@ impl<'p, 'a> Gen<'p, 'a> {
         // declared ahead of the statement, in its block, and set where it's computed. A
         // compound literal in a statement expression would end with that expression.
         let v = self.expr(base, bt);
+        // A variable-size value is its record in place, `(*p)`, as a call gives it, whose
+        // bytes go past its C struct: its address is the receiver, and a copy of the
+        // struct would leave the rest behind.
+        if self.vs_class(&settle(bt.unref())) {
+            return format!("(&{})", v);
+        }
         let ct = self.cty(&settle(bt.unref()), base.span);
         let r = self.tmp("recv");
         self.line(&format!("{} {};", ct, r));

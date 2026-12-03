@@ -1,0 +1,128 @@
+package zink.bigint;
+
+// An array of big integers that can be indexed, changed, removed from and sorted (STDLIB
+// §10.4). An array of `BigInt`, each variable-size, can only grow at its end, so this keeps
+// every number's limbs end to end in one buffer, with a slot per number saying where its
+// limbs are and its sign, as Ragged<T> keeps arrays. `get` gives a copy; `set` writes in
+// place when the new limbs fit the old space, and otherwise appends them. When the unused
+// space passes half the buffer, the live limbs are copied together.
+public root BigIntArray {
+    private u64[..>] limbs;
+    // The first `count` are the numbers; the rest are kept for `push` to reuse.
+    private BigIntSlot[..>] slots;
+    private i64 count;
+    // Limbs no slot uses.
+    private i64 garbage;
+
+    public new() {
+        count = 0;
+        garbage = 0;
+    }
+
+    // The number of numbers.
+    public i64 len() {
+        return count;
+    }
+
+    // Appends x.
+    public mut void push(BigInt x) {
+        u64[:] mag = x.magnitude();
+        BigIntSlot s = new BigIntSlot(limbs.len, mag.len, x.negative());
+        if (count < slots.len) {
+            slots[count] = s;
+        } else {
+            slots +> s;
+        }
+        count++;
+        limbs.pushAll(mag);
+    }
+
+    // Number i, a copy. An index out of range stops the program, as an array's does.
+    public BigInt get(i64 i) {
+        BigIntSlot s = slots[0:count][i];
+        return BigInt.fromParts(s.neg, limbs[s.start:s.start + s.len]);
+    }
+
+    // Replaces number i with x.
+    public mut void set(i64 i, BigInt x) {
+        u64[:] mag = x.magnitude();
+        BigIntSlot[:]& live = slots[0:count];
+        BigIntSlot s = live[i];
+        live[i].neg = x.negative();
+        if (mag.len <= s.len) {
+            for (i64 k = 0; k < mag.len; k++) {
+                limbs[s.start + k] = mag[k];
+            }
+            garbage += s.len - mag.len;
+            live[i].len = mag.len;
+        } else {
+            garbage += s.len;
+            live[i].start = limbs.len;
+            live[i].len = mag.len;
+            limbs.pushAll(mag);
+        }
+        compactIfMostlyUnused();
+    }
+
+    // Removes number i, moving the later ones down one place.
+    public mut void remove(i64 i) {
+        BigIntSlot[:]& live = slots[0:count];
+        garbage += live[i].len;
+        for (i64 k = i; k + 1 < live.len; k++) {
+            live[k] = live[k + 1];
+        }
+        count--;
+        compactIfMostlyUnused();
+    }
+
+    // Removes every number.
+    public mut void clear() {
+        limbs.clear();
+        slots.clear();
+        count = 0;
+        garbage = 0;
+    }
+
+    // Sorts the numbers from the least, moving only the slots.
+    public mut void sort() {
+        u64[:] all = limbs[0:limbs.len];
+        slots[0:count].sort((BigIntSlot a, BigIntSlot b) => BigInt.compareParts(a.neg, all[a.start:a.start + a.len], b.neg, all[b.start:b.start + b.len]) < 0);
+    }
+
+    // The sum of the numbers, 0 for none.
+    public BigInt sum() {
+        BigInt total = BigInt.of(0);
+        for (i64 i = 0; i < count; i++) {
+            total += get(i);
+        }
+        return total;
+    }
+
+    // When more than half of `limbs` is unused, copies the live limbs together, in slot
+    // order, so memory stays within twice what's live and each operation is amortized O(1).
+    private mut void compactIfMostlyUnused() {
+        if (count == 0) {
+            clear();
+            return;
+        }
+        if (garbage * 2 <= limbs.len) {
+            return;
+        }
+        u64[..>] live = [];
+        for (i64 i = 0; i < count; i++) {
+            BigIntSlot s = slots[i];
+            slots[i].start = live.len;
+            live.pushAll(limbs[s.start:s.start + s.len]);
+        }
+        limbs.clear();
+        limbs.pushAll(live);
+        garbage = 0;
+    }
+}
+
+// Where one number's limbs are in a BigIntArray, and its sign.
+class BigIntSlot {
+    i64 start;
+    i64 len;
+    bool neg;
+}

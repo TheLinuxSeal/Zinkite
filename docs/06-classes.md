@@ -1237,8 +1237,9 @@ class Version implements ordered {
 void main() {
     Version[..>] vs = [];
     vs +> new Version(1, 10) +> new Version(0, 9) +> new Version(1, 2);
-    vs.sort((Version a, Version b) => a.compareTo(b) < 0);
+    vs.sort((Version a, Version b) => a < b);
     for (Version& v : vs) { println("${v.major}.${v.minor}"); }
+    println("${vs[0] < vs[1]} ${vs[2] <= vs[1]}");
 }
 ```
 
@@ -1246,15 +1247,15 @@ void main() {
 0.9
 1.2
 1.10
+true false
 ```
 
-The design lets `<`, `<=`, `>` and `>=` work on such values everywhere, in generic code too,
-and lets `sort()` and `max` order them by `compareTo`. The checker accepts all of these, but
-today only a direct call of `compareTo`, outside generic code, is compiled, so the example
-sorts with a lambda that calls it. `a < b` on two class values is refused by the code
-generator with the message shown in [Class values](#class-values), `sort()` and `max()` on
-an array of them are refused too, and `max(a, b)` doesn't compile either
-([What isn't there yet](15-not-yet.md)).
+`<`, `<=`, `>` and `>=` on two such values call `compareTo`: `a < b` is
+`a.compareTo(b) < 0`. The design also lets them work in generic code, and lets `sort()` and
+`max` order them by `compareTo`. The checker accepts these, but the code generator doesn't
+compile them yet, so the example sorts with a lambda: `sort()` and `max()` on an array of
+them are refused, `max(a, b)` doesn't compile, and neither does `<` in a generic body
+instantiated with the class ([What isn't there yet](15-not-yet.md)).
 
 ## `packed` classes
 
@@ -1530,7 +1531,7 @@ true
 | `DIVIDE` | `a / b` | the same |
 | `REMAINDER` | `a % b` | the same |
 | `NEGATE` | `-a` | a method with no parameter |
-| `EQUALS` | `a == b`, and `a != b` as its negation | a method with one parameter of the class, returning `bool` |
+| `EQUALS` | `a == b`, and `a != b` as its negation | as `ADD`, returning `bool` |
 
 - **Only these.** No `<<`, `[]`, `()` or new operators, and each keeps its arithmetic
   meaning. Ordering is `implements ordered` (above), and `+#`, `+|` and the others are

@@ -38,7 +38,7 @@ hello, world
 | 11 | [Threads](11-threads.md) | workers that share no memory, `queue<T>`, what a worker takes with it |
 | 12 | [Calling C](12-calling-c.md) | `extern import`, `extern link`, explicit declarations, handles |
 | 13 | [The library: files, processes, time and the command line](13-library-system.md) | `zink.lang`, `zink.io`, `zink.os`, `zink.time`, `zink.cli` |
-| 14 | [The library: data](14-library-data.md) | `zink.random`, `zink.hash`, `zink.encoding`, `zink.csv`, `zink.data`, `zink.json` |
+| 14 | [The library: data](14-library-data.md) | `zink.random`, `zink.bigint`, `zink.hash`, `zink.encoding`, `zink.csv`, `zink.data`, `zink.json` |
 | 15 | [What isn't there yet](15-not-yet.md) | features designed but not implemented, open decisions, known limits |
 
 Chapters 2 to 4 are enough to write small programs. Chapter 5 is the one that makes

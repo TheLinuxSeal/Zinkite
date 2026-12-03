@@ -28,7 +28,8 @@
 | `zink.yaml` | `YamlParser`, `yaml` | later | 9.6 |
 | `zink.glob`, `zink.regex` | `glob`, `Regex` | later | 9.9 |
 | `zink.thread` | `thread`, `Worker`, and the built-in `queue<T>` | v1 | 10.3 |
-| `zink.net`, `zink.compress`, `zink.bigint`, `zink.test` | networking, gzip, big integers, tests | later | 10 |
+| `zink.net`, `zink.compress`, `zink.test` | networking, gzip, tests | later | 10 |
+| `zink.bigint` | big integers: `BigInt`, `BigIntArray` | v1 | 10.4 |
 | `vendor.glfw`, `vendor.sdl3`, `vendor.gl`, `vendor.vulkan` | windows, input and the GPU, through GLFW, SDL3, OpenGL and Vulkan; separate packages, not the standard library | later | 10.6 |
 
 - **v1** is what the first release ships: enough for the four example programs and for typical CLI tools.
@@ -867,7 +868,7 @@ An array of arrays of `T`, each its own length: owned strings, big integers, the
 class RaggedSlot {
     i64 start;      // where its contents begin in `items`
     i64 len;
-    u8 tag;         // the program's: BigIntArray keeps a sign here
+    u8 tag;         // the program's, such as a sign
 }
 
 public root Ragged<T> {
@@ -914,7 +915,7 @@ for (string n : names) {
   So a for-each over one may `push` in its body, which it doesn't see, and may not `set`, `remove` or `clear`.
 - **Sorting moves only the slots**: a million elements of any size are sorted by moving a million 24-byte slots.
 - **It's a root** (DESIGN §6.6): a named local or static, passed by reference, as `void load(Ragged<u8>& names)`.
-- `Ragged<u8>` is an array of owned strings; `BigIntArray` (§10.4) will be a `Ragged<u64>` with signs in its tags.
+- `Ragged<u8>` is an array of owned strings. `BigIntArray` (§10.4) is built the same way, with its own buffer and slots, since a root can't hold another root.
 
 ### 7.7 Later containers
 - **`sortedmap<K, V>`**: ordered by key, so `K` must be `ordered` (DESIGN §10.1).
@@ -1587,24 +1588,52 @@ for (Worker& w : pool) { w.join(); }
 - **The program ending writes out every thread's Files**, whichever thread ends it, as a failure nothing read in a worker does. Workers still running are stopped with it, so a write one was making may be cut short: join them first.
 - **Later**: variable-size values through queues, and workers that read the parent's arrays in place for kernels over one large array (DESIGN §17).
 
-### 10.4 Big integers: `zink.bigint` (Proposed 2026-12-02)
-Integers of any size, as long as memory allows: a data stack reserves 8 GB, room for billions of digits.
+### 10.4 Big integers: `zink.bigint` (v1, 2026-12-02)
+Integers of any size, as long as memory allows: a data stack reserves 8 GB, room for billions of digits. `zink.bigint` has two classes, `BigInt`, a number, and `BigIntArray`, an array of them to index, change and sort.
 
-**Representation**: a sign and a magnitude, the magnitude as `u64` limbs, least significant first, with no zero limbs at the top, so each number has one representation; zero has no limbs. `12345678901234567890123` is `+` and `[0x42B64E76714244CB, 0x29D]`.
+```java
+import zink.bigint.*;
+
+void main() {
+    BigInt f = BigInt.factorial(30);
+    BigInt x = f / 7 + 1;
+    x *= x;
+    println("${f.text()} ${x.hex()} ${x > f} ${x % 10 == 1}");
+}
+```
+
+**Representation**: a sign and a magnitude, the magnitude as `u64` limbs, least significant first, with no zero limbs at the top, so each number has one representation; zero has no limbs and is never negative. `12345678901234567890123` is `+` and `[0x42B64E76714244CB, 0x29D]`.
 - **Least significant first**, because a number grows at its most significant end, and an array grows cheaply only at its end: a carry out of the top is a push. Most significant first, every new top limb would shift the whole number.
 - **64-bit limbs**, not bytes: each step of a loop handles 64 bits instead of 8, so adding and comparing take 8 times fewer steps, and schoolbook multiplication, quadratic in the number of limbs, 64 times fewer. C multiplies two `u64`s exactly into a `u128`, one instruction. GMP, Python and Java store theirs alike.
 - **Sign and magnitude**, not two's complement: negating is flipping the sign, and the magnitude is what the arithmetic loops work on.
 
-**Values**:
-- **A local owns its digits, which grow in place**: `x += y` and `x *= 2` extend `x`. A temporary in `a + b * c` lives on the scratch stack to the end of its statement, as interpolated text does.
-- **In a collection, a big integer is variable-size**, so an array of them only grows at its end, loops and clears (rule V). **`BigIntArray`**, a `Ragged<u64>` (§7.6) with each sign in its slot's tag, is the array to index, sort, change and remove from: `a[i]` is a read-only view, usable wherever a big integer is read, and sorting moves only the slots.
+**Values**: `BigInt` is a class with a `bool` and a frozen `u64[.]`, so it is variable-size (REFERENCES §6): built once, read where it is, and passed by pointer. `x += y` builds the sum and moves it into `x`'s storage, as any assignment of a variable-size value does. A temporary, such as `b * c` in `a + b * c`, is copied to the scratch stack and lasts to the end of its statement, as interpolated text does.
+- **An array of `BigInt`** only grows at its end, loops and clears (rule V), since its elements are variable-size.
+- **`BigIntArray`** is the array to index, change, remove from and sort: `push(x)`, `get(i)`, `set(i, x)`, `remove(i)`, `clear()`, `len()`, `sort()` and `sum()`. It keeps every number's limbs end to end in one buffer, with a slot per number saying where its limbs are and its sign, the way `Ragged<T>` keeps arrays (§7.6), and is built the same way rather than on one, since a root can't hold another root (DESIGN §6.6). `get` gives a copy; `set` writes in place when the new limbs fit, `remove` and `sort` move only the slots, and the unused space is reclaimed once it passes half the buffer.
 
-**Operations**: `+`, `-`, `*`, `/` and `%` (truncating, as on the integer types), comparisons, `abs`, `pow`, `isqrt`, `gcd`, `modPow`, shifts and bitwise operators on the two's-complement value; `math.fibonacci`, `factorial` and `choose` give big integers when asked for one. Dividing by zero fails with `DOMAIN`, as `/` does.
-- **Conversions**: parsing and formatting in decimal and hex (`INVALID` for text that isn't a number); to and from every integer type, the narrowing ones failing with `RANGE`; to `f64`, rounded. JSON numbers beyond `i64` are read through `Value.text()`.
-- **Algorithms**: schoolbook multiplication, Knuth's long division, and decimal conversion by repeated division, all quadratic, which is fine to tens of thousands of digits. Karatsuba multiplication and divide-and-conquer conversion can come later without changing the representation.
-- **The inner loops are C in the runtime**, as the integer functions' are, and every operation is checked against Python's integers, which are exact.
+**Operations**:
+- **Operators**, declared with `overload(operators.X)` (DESIGN §6.7): `+`, `-`, `*`, `/` and `%`, each with a `BigInt` or an `i64` on either side, unary `-`, and `==` and `!=`, also with an `i64` on either side, so `x * 2 + 1` and `0 == x` need no conversion. `+=` and the other compound forms are `x = x + y`. `/` and `%` truncate, as on the integer types: `-7 / 2` is `-3`, `-7 % 3` is `-1`. Dividing by zero fails with `DOMAIN` and gives 0, which stops the program unless `@` reads it, as any status does.
+- **Comparisons**: `BigInt` implements `ordered` with `compareTo`, so `<`, `<=`, `>` and `>=` compare numbers.
+- **Methods**: `abs()`, `sign()` (-1, 0 or 1), `isZero()`, `pow(e)`, `isqrt()` (the largest `r` with `r * r <= x`), `gcd(o)`, `modPow(e, m)` (in 0 to `m - 1`), `shiftLeft(n)` and `shiftRight(n)` (`x / 2^n` rounded down, as `>>` on a negative integer is), and `bitLength()`. Those given a negative exponent, shift or root fail with `INVALID`.
+- **Combinatorics**: `BigInt.factorial(n)`, `BigInt.fibonacci(n)` (by fast doubling) and `BigInt.choose(n, k)`. `math.factorial` and the others stay on the integer types, failing with `RANGE` past them (§8.1).
 
-**A library class with operators** (Proposed): `BigInt` declares `+`, `-`, `*`, `/`, `%`, unary `-` and `==` with `overload(operators.X)` (DESIGN §6.7), so `BigInt x = math.factorial(1000) / 7 + 1;` reads as it would for a number, with no built-in type. `BigInt.parse("123...")` gives a number longer than any literal.
+**Conversions**:
+- **From an integer**: `BigInt.of(x)` takes any integer type's value, `i8` to `u128`.
+- **From text**: `BigInt.parse(text)` reads decimal digits, or hex ones after `0x`, either after an optional `-` or `+`: `"-12345678901234567890123"`, `"0xff"`. Anything else, an empty text, a space, `"1e3"` or `"1_000"`, fails with `INVALID` and gives 0.
+- **To text**: `text()` gives decimal digits, `hex()` lowercase hex ones with no prefix, each with a `-` for a negative number. `${x}` alone is an error, as for any class value (DESIGN §4.13); `${x.text()}` is what to write.
+- **To an integer**: `toI64()`, `toU64()`, `toI128()` and `toU128()`, failing with `RANGE` when the number doesn't fit.
+- **To `f64`**: `toF64()`, rounded to nearest with ties to even, and an infinity past the largest `f64`.
+- JSON numbers beyond `i64` are read through `Value.text()` and `BigInt.parse`.
+
+**Algorithms**: schoolbook multiplication, Knuth's long division (algorithm D), and decimal conversion by repeated division by 10^19, all quadratic, which is fine to tens of thousands of digits. Karatsuba multiplication and divide-and-conquer conversion can come later without changing the representation.
+- **The inner loops are C in the runtime**, as the integer functions' are, each appending its result to a `u64[..>]` the class passes it. A magnitude inside a record may start at any address, so the C reaches limbs through a type aligned to 1, as zink's own code does (DESIGN §4.3).
+- **Checked against Python's integers**, which are exact: 2,700 random pairs of up to 9 limbs, many of them a limb's edge values, through every operation, and the division cases where algorithm D adds the divisor back, found by simulating it; under ASan and UBSan.
+
+**Not yet**:
+- **Bitwise operators**, `&`, `|`, `^` and `~` on the two's-complement value, and `<<` and `>>`: a class can't declare them yet (DESIGN §6.7), so the shifts are methods.
+- **`<` in generic code**: a body bounded by `ordered` and instantiated with `BigInt`, and `sort()` on an array of an ordered class, aren't compiled yet; `BigIntArray.sort()` and `compareTo` are what to use.
+
+**A library class with operators**: `BigInt` declares its operators with `overload(operators.X)` (DESIGN §6.7), so `BigInt x = BigInt.factorial(1000) / 7 + 1;` reads as it would for a number, with no built-in type. `BigInt.parse("123...")` gives a number longer than any literal.
 - **Rejected: a built-in `bigint`**, as `i128` and `string` are, which would have needed the compiler to treat it as a value whose size varies inside expressions, for one type; declared operators give every numeric class the same. **And a class with methods only**, `a.plus(b.times(c))`, which makes a type that exists to do arithmetic hard to use.
 
 ### 10.5 Tests: `zink.test`
