@@ -660,6 +660,26 @@ impl Parser {
                 Tok::Kw(Kw::Static) => Modifier::Static,
                 Tok::Kw(Kw::Mut) => Modifier::Mut,
                 Tok::Ident(n) if n == "simd" && self.simd_modifier() => Modifier::Simd,
+                Tok::Ident(n)
+                    if n == "overload"
+                        && matches!(self.tok_at(1), Tok::P(P::LParen))
+                        && matches!(self.tok_at(2), Tok::Ident(o) if o == "operators") =>
+                {
+                    self.bump();
+                    self.bump();
+                    self.bump();
+                    let _ = self.expect(P::Dot, "`.` and the operator: `overload(operators.ADD)`");
+                    let op = match self.ident("the operator: `overload(operators.ADD)`") {
+                        Ok(id) => id,
+                        Err(_) => return mods,
+                    };
+                    let _ = self.expect(P::RParen, "`)` after the operator");
+                    mods.push(Modifier::Overload {
+                        op: op.name,
+                        span: op.span,
+                    });
+                    continue;
+                }
                 Tok::Kw(Kw::Extern) => {
                     self.bump();
                     let mut cname = None;

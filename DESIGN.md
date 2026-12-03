@@ -20,7 +20,7 @@
 - **Fast data layouts**: nested data stored inline and contiguously, references that stay valid while arrays grow.
 - Small, fast-starting static binaries.
 
-Left out to stay light: inheritance, exceptions, destructors, reflection, dynamic class loading, and operator overloading beyond a few basics: a class's operators are a fixed set of arithmetic ones, each declared on a method (§6.7, Proposed).
+Left out to stay light: inheritance, exceptions, destructors, reflection, dynamic class loading, and operator overloading beyond a few basics: a class's operators are a fixed set of arithmetic ones, each declared on a method (§6.7).
 
 **Platform**: 64-bit Linux with virtual memory, since each data stack is a large address-space reservation (§11). Microcontrollers without an MMU are out of scope.
 
@@ -47,7 +47,7 @@ Left out to stay light: inheritance, exceptions, destructors, reflection, dynami
 | Constructors | Every field assigned on every path, checked for the worst case; `this.new(...)` delegates; a failing `return #code;` gives the zero value | Decided | 6.2 |
 | Roots | `root Parser { ... }` is a class whose growable fields each get their own data stack; it can't be copied or stored by value | Decided | 6.6 |
 | Overloading | Methods, static functions and constructors, by parameter types; chosen at compile time from the arguments' static types; no default parameter values | Decided | 6.5 |
-| Operators on classes | `overload(operators.ADD) Vec3 add(Vec3 o)`: a method that is also `+`; only `+ - * / %`, unary `-` and `==` | Proposed | 6.7 |
+| Operators on classes | `overload(operators.ADD) Vec3 add(Vec3 o)`: a method that is also `+`; only `+ - * / %`, unary `-` and `==` | Decided | 6.7 |
 | Dispatch | Interfaces only, no inheritance; an interface reference is 16 bytes (value pointer + method table) | Decided | 6.3 |
 | Errors | A `u8` status per call, 0 for success: `return #status.NOT_FOUND x;` writes it, `x @err = f();` reads it; no exceptions | Decided | 7 |
 | Status codes | Follow Linux's `errno` numbers (`NOT_FOUND` is `ENOENT`, 2); 1 means failed; Zinkite's own codes from 192 to 223; a program's own from 224 to 255 | Decided | 7.7 |
@@ -767,7 +767,7 @@ i64 m @bad2 = i64.parse(s, 16);     // parse(string, i64): base 16
 - **Lambdas carry their types** (§9.3), so a lambda fits a `func` parameter only when the types are the same, and overloads on function types are chosen like any others.
 - **Overloads should do the same thing for different inputs.** Different behaviour gets a different name, so `sort(less)` and `sortBy(key)` stay apart (`STDLIB.md` §7.1).
 - **Interfaces can declare overloads**, and a class implements each one.
-- **Not included**: default parameter values. A class's arithmetic operators are methods it declares as such (§6.7, Proposed).
+- **Not included**: default parameter values. A class's arithmetic operators are methods it declares as such (§6.7).
 
 ### 6.6 Roots: several growable fields (Decided)
 A class keeps its fields in one block, so it can hold at most one growable field, at its end (§3.4). A **root** is declared like a class, with `root` in place of `class`, and gives each growable field its own data stack instead. It follows Goose's root structs.
@@ -803,7 +803,7 @@ parse(p, input);                    // void parse(Parser& state, string input)
 
 ---
 
-### 6.7 Operators a class declares (Proposed 2026-12-02)
+### 6.7 Operators a class declares (Decided 2026-12-02)
 A method marked `overload(operators.X)` is also an operator on its class:
 
 ```
@@ -833,16 +833,17 @@ Vec3 q = 2.0 * -p;            // Vec3.scaled(2.0, p.negate())
 | `NEGATE` | `-a` | a method with no parameter |
 | `EQUALS` | `a == b`, and `a != b` as its negation | a method with one parameter of the class, returning `bool` |
 
-- **`overload(operators.X)` is a modifier**, written with the others before the result type, as `extern("...")` is (`GRAMMAR.md` §4). `operators` is a built-in namespace, like `status`, and its argument must be one of its constants. The method keeps its name, and can still be called by it: `pos.add(vel)`.
+- **`overload(operators.X)` is a modifier**, written with the others before the result type, as `extern("...")` is (`GRAMMAR.md` §4). `operators.ADD` is part of the modifier, not a value, so `overload` and `operators` stay names a program can use elsewhere. The method keeps its name, and can still be called by it: `pos.add(vel)`.
+- **Which methods**: a plain class's, not a root's, an interface's or an enum's. Not `mut`, since an operator gives a new value; not generic; its parameters are values, with no `&` or `?`, and it returns a value. A `static` one on a generic class isn't compiled yet.
 - **Only these operators.** No `<<`, `[]`, `()`, `&&` or new operators, and each keeps its arithmetic meaning, so `+` never means "append" or "print". Ordering stays with `implements ordered` and `compareTo` (§10.1), so `<` has one mechanism.
 - **Several methods may declare one operator**, as overloads (§6.5): `v * 2.0` and `v * m` call different `MULTIPLY` methods.
 - **A `static` method puts another type on the left**: `2.0 * v` calls the `static` `MULTIPLY` taking an `f32` and a `Vec3`, which an instance method can't, since `f32` has no methods of the class. Without one, `2.0 * v` is an error.
 - **How `a + b` is chosen**: when an operand is a class, the candidates are the left operand's class's `ADD` methods with one parameter, and either class's `static` `ADD` methods with two. They are chosen by §6.5's rules, as for a call with those arguments, so an integer literal fits a number parameter: `r + 1` calls an `ADD` taking an `i64`. When both operands are numbers, the built-in operator is used, as always. No candidate fitting is an error that lists what each class declares.
-- **`a += b` is `a = a + b`**, and so for the others.
+- **`a += b` is `a = a + b`**, and so for `-=`, `*=`, `/=` and `%=`, on a target that's only names, fields and indexes by names or numbers, which computing again computes the same: `xs[next()] += v` is an error, since it would call `next` twice. The method's result must be the target's class.
 - **Statuses are a call's**: a `DIVIDE` that fails is read by `@(a / b)`, and a failure nothing reads stops the program at that line (§7.6). The `#`, `|` and `%` forms (`+#`, `+|`, `+%`) are numbers' only, since they are about a fixed width overflowing.
-- **What it costs is a call's**, visible in the declaration: a result built in place (§3.3), a temporary living to the end of its statement.
+- **What it costs is a call's**, visible in the declaration: a result built in place (§3.3), a temporary living to the end of its statement. The checker records `a + b` as the call `a.add(b)`, which the passes after it compile as any call.
 - **`EQUALS` replaces comparing fields** wherever `==` compares values of the class, so a `BigInt` compares numbers, not its limbs' storage. A class that declares it isn't `hashable` by its fields, since equal values could then hash differently; a declared hash is open (§17).
-- **Generic code** can require them: `<T implements arithmetic>` takes the number types, and classes declaring `ADD`, `SUBTRACT`, `MULTIPLY` and `DIVIDE` taking a `T`, and `NEGATE` (§10.1).
+- **Generic code** can require them (Proposed, not built): `<T implements arithmetic>` takes the number types, and classes declaring `ADD`, `SUBTRACT`, `MULTIPLY` and `DIVIDE` taking a `T`, and `NEGATE` (§10.1).
 - **Why**: big integers, rationals, complex numbers, vectors, matrices and durations read like numbers, as library classes: `BigInt` needs no built-in type (`STDLIB.md` §10.4), nor do vectors (§17). §1's reason for leaving overloading out, code that no longer says what it does, is held off by the fixed set, the fixed meanings, and each operator being marked where it's declared.
 - **Rejected**: an `implements arithmetic` interface with fixed method names, which forces every operator, so a vector would need a meaningless `/`, and can't have two `*`s for two operand types. Unrestricted overloading as in C++. A sigil for the modifier, `$` or `:`: `$` already marks chunked indexes in types (§4.1), and `:` already means a for-each, a ternary and a slice.
 
@@ -1940,7 +1941,7 @@ Measured on 2026-11-17 with hand-written C models of both designs (`old/bench/re
 **Graphics** (needed by the `vendor.*` packages, `STDLIB.md` §10.6)
 - **Calling C** is decided (§12.6). Still open: passing function pointers (callbacks) and structs by value, C strings C returns, and C's global variables.
 - **C layout for classes**: a way to fix a class's field order, alignment and padding to C's, and to GLSL's `std140` and `std430` rules for uniform and storage buffers, so a slice of it can be uploaded as it is.
-- **Vector and matrix types with arithmetic**: library classes with declared operators (§6.7, Proposed), `pos + vel * dt`, or built-in types such as `f32x4`, or GLSL-like `vec3` and `mat4`, as Odin and Zig have, which could use SIMD registers directly.
+- **Vector and matrix types with arithmetic**: library classes with declared operators (§6.7), `pos + vel * dt`, or built-in types such as `f32x4`, or GLSL-like `vec3` and `mat4`, as Odin and Zig have, which could use SIMD registers directly.
 - **A declared hash**, for a class that declares `EQUALS` (§6.7) and should be a `hashmap` key.
 - **Embedding a file at compile time**, such as a SPIR-V shader, into the binary.
 - **Where `vendor.*` packages come from**: shipped with the compiler, or fetched and built on first use, as Goose's blessed packages are. This ties in with the library search path (§8.4).

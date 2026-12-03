@@ -150,6 +150,12 @@ pub enum Modifier {
     Final,
     /// A C function, with its C name when that differs: `extern("glClearColor")`.
     Extern(Option<String>),
+    /// Also an operator on its class: `overload(operators.ADD)`, with the constant's name
+    /// (DESIGN §6.7). A modifier only before `(operators.`, so `overload` is still a name.
+    Overload {
+        op: String,
+        span: Span,
+    },
     /// Compiled once more for each wider vector unit, the widest the CPU has chosen when
     /// it runs (DESIGN §12.8). A keyword only here, so `simd` is still a name elsewhere.
     Simd,

@@ -96,6 +96,72 @@ pub struct MethodInfo<'a> {
     pub can_fail: bool,
     /// A C function declared with `extern`: its C name (DESIGN §12.6).
     pub c_name: Option<String>,
+    /// The operator it also is, from `overload(operators.ADD)` (DESIGN §6.7).
+    pub op: Option<OpKind>,
+}
+
+/// An operator a class can declare (DESIGN §6.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpKind {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+    Negate,
+    Equals,
+}
+
+impl OpKind {
+    pub fn from_name(n: &str) -> Option<OpKind> {
+        Some(match n {
+            "ADD" => OpKind::Add,
+            "SUBTRACT" => OpKind::Subtract,
+            "MULTIPLY" => OpKind::Multiply,
+            "DIVIDE" => OpKind::Divide,
+            "REMAINDER" => OpKind::Remainder,
+            "NEGATE" => OpKind::Negate,
+            "EQUALS" => OpKind::Equals,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            OpKind::Add => "ADD",
+            OpKind::Subtract => "SUBTRACT",
+            OpKind::Multiply => "MULTIPLY",
+            OpKind::Divide => "DIVIDE",
+            OpKind::Remainder => "REMAINDER",
+            OpKind::Negate => "NEGATE",
+            OpKind::Equals => "EQUALS",
+        }
+    }
+
+    pub fn symbol(self) -> &'static str {
+        match self {
+            OpKind::Add => "+",
+            OpKind::Subtract | OpKind::Negate => "-",
+            OpKind::Multiply => "*",
+            OpKind::Divide => "/",
+            OpKind::Remainder => "%",
+            OpKind::Equals => "==",
+        }
+    }
+
+    /// The operator a binary expression would declare, if a class can declare it.
+    pub fn of_binary(op: ast::BinOp) -> Option<OpKind> {
+        use ast::BinOp::*;
+        Some(match op {
+            Add => OpKind::Add,
+            Sub => OpKind::Subtract,
+            Mul => OpKind::Multiply,
+            Div => OpKind::Divide,
+            Rem => OpKind::Remainder,
+            Eq | Ne => OpKind::Equals,
+            _ => return None,
+        })
+    }
 }
 
 pub struct CtorInfo<'a> {
@@ -1226,6 +1292,7 @@ impl<'a> Program<'a> {
             Modifier::Extern(n) => Some(n.clone().unwrap_or_else(|| m.name.name.clone())),
             _ => None,
         });
+        let op = self.operator(id, file, m, &params, &ret, is_static, is_mut);
         self.classes[id].methods.push(MethodInfo {
             name: m.name.name.clone(),
             type_params: mtps,
@@ -1238,7 +1305,91 @@ impl<'a> Program<'a> {
             decl: m,
             can_fail,
             c_name,
+            op,
         });
+    }
+
+    /// The operator a method declares with `overload(operators.X)`, checked against what
+    /// the operator takes (DESIGN §6.7): a binary one an instance method with one
+    /// parameter, or a `static` one with two, one of them the class; `NEGATE` no
+    /// parameter; `EQUALS` one of the class, giving a `bool`. Its parameters are plain
+    /// values and its result isn't a reference, as an operator's operands and result are.
+    #[allow(clippy::too_many_arguments)]
+    fn operator(
+        &mut self,
+        id: ClassId,
+        file: usize,
+        m: &ast::MethodDecl,
+        params: &[Ty],
+        ret: &Ty,
+        is_static: bool,
+        is_mut: bool,
+    ) -> Option<OpKind> {
+        let (name, span) = m.modifiers.iter().find_map(|md| match md {
+            Modifier::Overload { op, span } => Some((op.clone(), *span)),
+            _ => None,
+        })?;
+        let Some(op) = OpKind::from_name(&name) else {
+            self.error(
+                file,
+                span,
+                format!(
+                    "there's no `operators.{}`: a class can declare ADD, SUBTRACT, MULTIPLY, DIVIDE, REMAINDER, NEGATE and EQUALS (DESIGN §6.7)",
+                    name
+                ),
+            );
+            return None;
+        };
+        let class = &self.classes[id];
+        let own = |t: &Ty| matches!(t, Ty::Class(c, _) if *c == id);
+        let why = if class.kind != ClassKind::Class {
+            Some("a class declares operators, not a root, an interface or an enum".to_string())
+        } else if !m.type_params.is_empty() {
+            Some("an operator's method isn't generic".to_string())
+        } else if is_mut {
+            Some("an operator gives a new value, so its method isn't `mut`".to_string())
+        } else if params
+            .iter()
+            .any(|p| matches!(p, Ty::Ref(_) | Ty::Nullable(_)))
+            || matches!(ret, Ty::Ref(_) | Ty::Nullable(_) | Ty::Void)
+        {
+            Some("an operator's parameters are plain values, and it returns a value".to_string())
+        } else {
+            match op {
+                OpKind::Negate if is_static || !params.is_empty() => Some(
+                    "`NEGATE` is a method with no parameter, `-x` being `x.negate()`".to_string(),
+                ),
+                OpKind::Equals
+                    if is_static || params.len() != 1 || !own(&params[0]) || *ret != Ty::bool() =>
+                {
+                    Some(format!(
+                        "`EQUALS` is a method with one parameter of `{}`, returning `bool`",
+                        class.name
+                    ))
+                }
+                OpKind::Negate | OpKind::Equals => None,
+                _ if is_static && (params.len() != 2 || !(own(&params[0]) || own(&params[1]))) => {
+                    Some(format!(
+                        "a `static` `{}` has two parameters, the operands, one of them a `{}`",
+                        op.name(),
+                        class.name
+                    ))
+                }
+                _ if is_static && !class.type_params.is_empty() => {
+                    Some("a `static` operator on a generic class isn't compiled yet".to_string())
+                }
+                _ if !is_static && params.len() != 1 => Some(format!(
+                    "`{}` is a method with one parameter, the right operand, or a `static` one with two",
+                    op.name()
+                )),
+                _ => None,
+            }
+        };
+        if let Some(why) = why {
+            self.error(file, span, format!("{} (DESIGN §6.7)", why));
+            return None;
+        }
+        Some(op)
     }
 
     /// Finds a class by its simple name, as seen from a file.

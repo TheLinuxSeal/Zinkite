@@ -1452,7 +1452,9 @@ impl<'p, 'a> Gen<'p, 'a> {
                     cond,
                     then,
                     els: None,
-                } if pure_expr(cond, &mut n) && leaf_return(then, &mut n) => {
+                } if pure_expr(self.facts, cond, &mut n)
+                    && leaf_return(self.facts, then, &mut n) =>
+                {
                     size += n;
                     found = Some((
                         size,
@@ -1468,12 +1470,12 @@ impl<'p, 'a> Gen<'p, 'a> {
                     value: Some(v),
                 } => {
                     if let E::Switch(sw) = &v.kind
-                        && pure_expr(&sw.scrutinee, &mut n)
+                        && pure_expr(self.facts, &sw.scrutinee, &mut n)
                     {
                         let leaves = sw
                             .rules
                             .iter()
-                            .filter(|r| matches!(&r.body, SwitchBody::Expr(x) if pure_expr(x, &mut n)))
+                            .filter(|r| matches!(&r.body, SwitchBody::Expr(x) if pure_expr(self.facts, x, &mut n)))
                             .count();
                         if leaves > 0 && leaves < sw.rules.len() {
                             found = Some((
@@ -1497,7 +1499,7 @@ impl<'p, 'a> Gen<'p, 'a> {
     /// How many calls in `stmts` call `m`, outside lambdas.
     fn self_calls(&self, stmts: &[Stmt], m: &MethodInfo) -> usize {
         fn expr(g: &Gen, e: &Expr, m: &MethodInfo, n: &mut usize) {
-            if let E::Call { .. } = &e.kind
+            if (matches!(e.kind, E::Call { .. }) || crate::check::may_be_operator(e))
                 && let Some(f) = g.facts.calls.get(&key(e.span))
                 && let Origin::Method(c, i) = f.origin
                 && std::ptr::eq(&g.prog.classes[c].methods[i], m)
@@ -1539,7 +1541,11 @@ impl<'p, 'a> Gen<'p, 'a> {
                 Some(Ty::Class(c, _)) => self.prog.classes[*c].kind == ClassKind::Enum,
                 _ => false,
             };
-            cheap && v.capture.is_none() && v.init.as_ref().is_some_and(|e| pure_expr(e, size))
+            cheap
+                && v.capture.is_none()
+                && v.init
+                    .as_ref()
+                    .is_some_and(|e| pure_expr(self.facts, e, size))
         })
     }
 
@@ -2209,7 +2215,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                         (Ty::Array(el, _), Some(Layout::Vec)) => {
                             let el = (**el).clone();
                             let places = self.capture_places(c, true);
-                            self.direct_result = matches!(strip_paren(init).kind, E::Call { .. })
+                            self.direct_result = matches!(self.desugared(strip_paren(init)).kind, E::Call { .. })
                                 .then(|| format!("{}.p", name));
                             let (val, pre, one, deep) = self.with_status_in(
                                 init,
@@ -2634,7 +2640,7 @@ impl<'p, 'a> Gen<'p, 'a> {
                     // An existing one may be what the arguments read, so the call builds
                     // on its own stack and the result is copied.
                     self.direct_result =
-                        matches!(strip_paren(init).kind, E::Call { .. }).then(|| {
+                        matches!(self.desugared(strip_paren(init)).kind, E::Call { .. }).then(|| {
                             if fresh {
                                 format!("{}.p", place)
                             } else {
@@ -2761,7 +2767,7 @@ impl<'p, 'a> Gen<'p, 'a> {
             // Into the caller's destination, when it gave one: the result local is already
             // there, and a call is passed it, unless the result local is in use, which the
             // call's arguments could be reading.
-            let is_call = matches!(strip_paren(v).kind, E::Call { .. });
+            let is_call = matches!(self.desugared(strip_paren(v)).kind, E::Call { .. });
             if is_call && self.result_local.is_none() {
                 self.direct_result = Some("_dst".into());
             }
@@ -2984,7 +2990,7 @@ impl<'p, 'a> Gen<'p, 'a> {
         self.indent += 1;
         // Each pass's value is gone when the next call runs (REFERENCES §9), so an array
         // result can stay on the callee's stack rather than pile up on the scratch stack.
-        if matches!(strip_paren(source).kind, E::Call { .. }) {
+        if matches!(self.desugared(strip_paren(source)).kind, E::Call { .. }) {
             self.direct_result = Some("NULL".into());
         }
         let (val, pre, one, deep) = self.with_status_in(source, &st, inside);
@@ -3177,7 +3183,21 @@ impl<'p, 'a> Gen<'p, 'a> {
     }
 
     /// A C expression for `e`, converted to type `want`.
+    /// An operator a class declares, as the call the checker recorded for it (DESIGN §6.7);
+    /// any other expression as it is.
+    fn desugared<'x>(&self, e: &'x Expr) -> &'x Expr
+    where
+        'p: 'x,
+    {
+        let facts: &'p Facts = self.facts;
+        match facts.operators.get(&key(e.span)) {
+            Some(d) if crate::check::may_be_operator(e) => d,
+            _ => e,
+        }
+    }
+
     fn expr(&mut self, e: &Expr, want: &Ty) -> String {
+        let e = self.desugared(e);
         // A value with a growable field can't be copied yet: the copy would share the
         // field's storage with the original, as `logs +> a` once did. A method's plain
         // parameter may share it, since it's a read-only copy for the call.
@@ -3509,6 +3529,7 @@ impl<'p, 'a> Gen<'p, 'a> {
 
     /// An expression used as a statement: its value and its status may be dropped.
     fn expr_stmt_code(&mut self, e: &Expr) -> String {
+        let e = self.desugared(e);
         match &e.kind {
             E::Call { .. } | E::New { .. } | E::ThisNew(_) => {
                 let c = self.call_any(e);
@@ -3576,7 +3597,7 @@ impl<'p, 'a> Gen<'p, 'a> {
             self.catching.take()
         };
         // A reference to an element is taken where it is, not copied.
-        let by_ref = is_ref(want) && !is_status_source(e);
+        let by_ref = is_ref(want) && !is_status_source(self.desugared(e));
         let mut c = self.status_call(e);
         if by_ref {
             c.code = format!("(&({}))", c.code);
@@ -3749,6 +3770,7 @@ impl<'p, 'a> Gen<'p, 'a> {
     }
 
     fn status_call(&mut self, e: &Expr) -> CallOut {
+        let e = self.desugared(e);
         match &e.kind {
             E::Call { .. } | E::New { .. } | E::ThisNew(_) => self.call_any(e),
             E::Postfix { op, expr } if !matches!(op, PostfixOp::Inc | PostfixOp::Dec) => {
@@ -3779,6 +3801,7 @@ impl<'p, 'a> Gen<'p, 'a> {
 
     /// An expression's value in its own type.
     fn rv(&mut self, e: &Expr) -> (String, Ty) {
+        let e = self.desugared(e);
         let t = settle(&self.ty(e));
         match &e.kind {
             E::Int { value, suffix } => {
@@ -5209,7 +5232,7 @@ impl<'p, 'a> Gen<'p, 'a> {
             _ => None,
         };
         let arm = |me: &mut Self, body: &SwitchBody| match (&whole, body) {
-            (Some(_), SwitchBody::Expr(x)) if pure_expr(x, &mut 0) => {
+            (Some(_), SwitchBody::Expr(x)) if pure_expr(self.facts, x, &mut 0) => {
                 me.switch_arm(body, &r, &end, want)
             }
             (Some(call), _) => me.line(&format!("{} = {}; goto {};", r, call, end)),
@@ -5881,11 +5904,15 @@ impl<'p, 'a> Gen<'p, 'a> {
             let (p, _) = self.place(base);
             return format!("&({})", p);
         }
+        // A value, as `a.sub(b).show()` and `(a - b).show()` call on, needs storage that
+        // lasts the statement, since the call's result may refer into it: a variable
+        // declared ahead of the statement, in its block, and set where it's computed. A
+        // compound literal in a statement expression would end with that expression.
         let v = self.expr(base, bt);
-        format!(
-            "({{ __typeof__({}) *_o = &(__typeof__({})){{0}}; *_o = {}; _o; }})",
-            v, v, v
-        )
+        let ct = self.cty(&settle(bt.unref()), base.span);
+        let r = self.tmp("recv");
+        self.line(&format!("{} {};", ct, r));
+        format!("({} = {}, &{})", r, v, r)
     }
 
     /// A call of a built-in, which a lambda passed to it fails as (DESIGN §9.3).
@@ -8171,9 +8198,13 @@ struct BaseCase {
 /// changes nothing a program can see. It may still stop the program, as an index out
 /// of range does, at the same place with the same message. Adds its size to `size`
 /// when it is.
-fn pure_expr(e: &Expr, size: &mut usize) -> bool {
-    fn walk(e: &Expr, n: &mut usize) -> bool {
+fn pure_expr(facts: &Facts, e: &Expr, size: &mut usize) -> bool {
+    fn walk(facts: &Facts, e: &Expr, n: &mut usize) -> bool {
         *n += 1;
+        // An operator a class declares is a call (DESIGN §6.7).
+        if crate::check::may_be_operator(e) && facts.operators.contains_key(&key(e.span)) {
+            return false;
+        }
         let ok = match &e.kind {
             E::Int { .. }
             | E::Float { .. }
@@ -8195,10 +8226,12 @@ fn pure_expr(e: &Expr, size: &mut usize) -> bool {
             }
             _ => false,
         };
-        ok && crate::check::expr_children(e).into_iter().all(|x| walk(x, n))
+        ok && crate::check::expr_children(e)
+            .into_iter()
+            .all(|x| walk(facts, x, n))
     }
     let mut n = 0;
-    let ok = walk(e, &mut n);
+    let ok = walk(facts, e, &mut n);
     if ok {
         *size += n;
     }
@@ -8206,16 +8239,16 @@ fn pure_expr(e: &Expr, size: &mut usize) -> bool {
 }
 
 /// Whether a statement only returns, a value computed as `pure_expr` allows or none.
-fn leaf_return(s: &Stmt, size: &mut usize) -> bool {
+fn leaf_return(facts: &Facts, s: &Stmt, size: &mut usize) -> bool {
     match &s.kind {
         S::Return {
             status: None,
             value,
         } => {
             *size += 1;
-            value.as_ref().is_none_or(|v| pure_expr(v, size))
+            value.as_ref().is_none_or(|v| pure_expr(facts, v, size))
         }
-        S::Block(b) => matches!(b.stmts.as_slice(), [one] if leaf_return(one, size)),
+        S::Block(b) => matches!(b.stmts.as_slice(), [one] if leaf_return(facts, one, size)),
         _ => false,
     }
 }

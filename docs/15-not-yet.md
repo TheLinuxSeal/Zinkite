@@ -827,8 +827,11 @@ undecided, and what is not built of the rules ([Memory and references](05-memory
 - **A C layout for classes**, with C's field order, alignment and padding, and GLSL's
   `std140` and `std430`, so a slice of a class could be uploaded as it is. Read a C struct
   as an array of numbers by its offsets, as `quarry` reads `SDL_Event`.
-- **Vector and matrix types with arithmetic**, such as `f32x4` or `vec3`, since there is no
-  operator overloading.
+- **Built-in vector and matrix types**, such as `f32x4` or `vec3`, using SIMD registers
+  directly. A class can declare `+` and `*` ([Classes](06-classes.md)), so `pos + vel * dt`
+  works on a `Vec3` of your own.
+- **The `arithmetic` bound**, `<T implements arithmetic>`, for generic code using `+` on
+  numbers and on classes that declare it (DESIGN §10.1).
 - **Embedding a file at compile time**, such as a SPIR-V shader.
 - **Where `vendor.*` packages come from**: shipped with the compiler or fetched on first
   use. None exists yet, and `import vendor.sdl3.*;` is accepted with no warning and brings in

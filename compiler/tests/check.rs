@@ -2614,3 +2614,102 @@ fn case_labels_are_constants() {
         "`Size.BIG` isn't a constant of `Color`",
     );
 }
+
+#[test]
+fn an_operator_method_is_declared_as_its_operator_takes() {
+    let class = |m: &str| format!("class V {{\n    i64 a;\n    {}\n}}\n", m);
+    rejects(
+        &class("overload(operators.FOO) V foo(V o) { return o; }"),
+        "there's no `operators.FOO`",
+    );
+    rejects(
+        &class("overload(operators.NEGATE) V neg(V o) { return o; }"),
+        "`NEGATE` is a method with no parameter",
+    );
+    rejects(
+        &class("overload(operators.EQUALS) i64 eq(V o) { return 0; }"),
+        "`EQUALS` is a method with one parameter of `V`, returning `bool`",
+    );
+    rejects(
+        &class("overload(operators.ADD) static V add(i64 x, i64 y) { return new V(x + y); }"),
+        "a `static` `ADD` has two parameters, the operands, one of them a `V`",
+    );
+    rejects(
+        &class("overload(operators.ADD) mut V add(V o) { return o; }"),
+        "its method isn't `mut`",
+    );
+    rejects(
+        &class("overload(operators.SUBTRACT) V sub(V& o) { return o; }"),
+        "an operator's parameters are plain values",
+    );
+    rejects(
+        &class("overload(operators.MULTIPLY) V mul(V o, V p) { return o; }"),
+        "`MULTIPLY` is a method with one parameter, the right operand",
+    );
+    rejects(
+        &class("overload(operators.ADD) <T> V add(T o) { return this; }"),
+        "an operator's method isn't generic",
+    );
+    rejects(
+        "root R {\n    i64 a;\n    new() { a = 0; }\n    overload(operators.ADD) i64 add(i64 o) { return a + o; }\n}\n",
+        "a class declares operators, not a root, an interface or an enum",
+    );
+}
+
+#[test]
+fn an_operator_a_class_doesnt_declare_is_an_error() {
+    let v = "class V {\n    i64 a;\n    overload(operators.ADD) V plus(V o) { return new V(a + o.a); }\n}\n";
+    rejects(
+        &format!("{}{}", v, body("V v = new V(1);\nV w = v + \"x\";")),
+        "no `+` takes V + string",
+    );
+    rejects(
+        &format!("{}{}", v, body("V v = new V(1);\nV w = v / v;")),
+        "`V` declares no `/`",
+    );
+    rejects(
+        &format!("{}{}", v, body("V v = new V(1);\nV w = -v;")),
+        "`V` declares no `-`",
+    );
+    rejects(
+        &format!("{}{}", v, body("V v = new V(1);\nV w = v +# v;")),
+        "`+#` is for numbers only",
+    );
+    rejects(
+        &format!("{}{}", v, body("V v = new V(1);\nv |= v;")),
+        "`|=` is for numbers only",
+    );
+    rejects(
+        &format!("{}{}", v, body("V v = new V(1);\nV w = 2 + v;")),
+        "with `i64` on the left, `+` needs a `static` method",
+    );
+    rejects(
+        &format!(
+            "{}V pick(i64 i) {{ return new V(i); }}\n{}",
+            v,
+            body("V[..>] vs = [];\nvs +> new V(1);\nvs[pick(0).a] += new V(1);")
+        ),
+        "`+=` on a class needs a target that's only names",
+    );
+    // Without `EQUALS`, `==` compares fields, as before.
+    ok(&format!(
+        "{}{}",
+        v,
+        body("V v = new V(1);\nbool same = v == new V(1);")
+    ));
+}
+
+#[test]
+fn a_class_declaring_equals_isnt_hashable_by_its_fields() {
+    rejects(
+        "class V {\n    i64 a;\n    overload(operators.EQUALS) bool same(V o) { return a == o.a; }\n}\nvoid main() {\n    hashset<V> seen = [];\n}\n",
+        "a hashset element must be hashable, and `V` isn't",
+    );
+}
+
+#[test]
+fn overload_and_operators_are_still_names() {
+    ok(
+        "i64 overload(i64 x) { return x; }\nvoid main() {\n    i64 operators = 1;\n    i64 y = overload(operators);\n}\n",
+    );
+}

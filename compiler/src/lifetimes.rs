@@ -1618,7 +1618,8 @@ impl<'p, 'a> Analysis<'p, 'a> {
                     {
                         iter_methods(prog, *c, &mut calls);
                     }
-                    if let E::Call { .. } | E::New { .. } = &e.kind
+                    if (matches!(e.kind, E::Call { .. } | E::New { .. })
+                        || crate::check::may_be_operator(e))
                         && let Some(f) = facts.calls.get(&key(e.span))
                     {
                         match f.origin {
@@ -3855,7 +3856,21 @@ impl<'x, 'p, 'a> Builder<'x, 'p, 'a> {
 
     // ------------------------------------------------------------ expressions
 
+    /// An operator a class declares, as the call the checker recorded for it (DESIGN §6.7);
+    /// any other expression as it is.
+    fn desugared<'y>(&self, e: &'y Expr) -> &'y Expr
+    where
+        'p: 'y,
+    {
+        let facts: &'p Facts = self.an.facts;
+        match facts.operators.get(&key(e.span)) {
+            Some(d) if crate::check::may_be_operator(e) => d,
+            _ => e,
+        }
+    }
+
     fn expr(&mut self, e: &Expr) -> Val {
+        let e = self.desugared(e);
         match &e.kind {
             E::Str(parts) => {
                 let mut interp = false;

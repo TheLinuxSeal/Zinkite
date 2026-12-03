@@ -16,7 +16,8 @@ use crate::builtins::{self, Need, NumCaps, Origin, SeqKind, Sig};
 use crate::diag::{Diagnostic, Severity};
 use crate::flow::Flow;
 use crate::program::{
-    ClassKind, ConstVal, FieldInfo, Lookup, MethodInfo, Program, Scope, active, starts_empty,
+    ClassKind, ConstVal, FieldInfo, Lookup, MethodInfo, OpKind, Program, Scope, active,
+    starts_empty,
 };
 use crate::source::{SourceFile, Span};
 use crate::token::Prim;
@@ -87,6 +88,10 @@ pub struct Facts {
     pub locals: HashMap<(u32, u32), Ty>,
     /// By the span of a call, `new` or `this.new` expression.
     pub calls: HashMap<(u32, u32), CallFact>,
+    /// An operator a class declares, as the call it is: `a + b` as `a.add(b)`, `a != b` as
+    /// `!a.equals(b)`, `a += b` as `a = a.add(b)` (DESIGN §6.7). The call has the
+    /// operator's span, so its call and type are the operator's.
+    pub operators: HashMap<(u32, u32), Expr>,
     /// Lambdas that capture a variable or `this`, by span.
     pub capturing: HashSet<(u32, u32)>,
     /// Assignments `r = x` that bind a reference not yet bound, rather than write through it.
@@ -997,7 +1002,7 @@ impl<'p, 'a> Checker<'p, 'a> {
         match ty {
             Ty::Map(k, v) => {
                 if !self.hashable(k) {
-                    self.err_help(span, format!("a hashmap key must be hashable, and `{}` isn't", self.show(k)), "keys are integers, bool, string, enums, or classes whose fields all are (DESIGN §4.14)");
+                    self.err_help(span, format!("a hashmap key must be hashable, and `{}` isn't", self.show(k)), "keys are integers, bool, string, enums, or classes whose fields all are and that declare no `EQUALS` (DESIGN §4.14, §6.7)");
                 }
                 if starts_empty(v) {
                     self.err_help(span, "hashmap values can't grow", "use a composite key, or values that are indexes into one shared array (DESIGN §4.14)");
@@ -1007,7 +1012,7 @@ impl<'p, 'a> Checker<'p, 'a> {
             }
             Ty::Set(e) => {
                 if !self.hashable(e) {
-                    self.err_help(span, format!("a hashset element must be hashable, and `{}` isn't", self.show(e)), "elements are integers, bool, string, enums, or classes whose fields all are (DESIGN §4.14)");
+                    self.err_help(span, format!("a hashset element must be hashable, and `{}` isn't", self.show(e)), "elements are integers, bool, string, enums, or classes whose fields all are and that declare no `EQUALS` (DESIGN §4.14, §6.7)");
                 }
                 self.type_rules(e, span);
             }
@@ -1329,7 +1334,11 @@ impl<'p, 'a> Checker<'p, 'a> {
                 if c.kind == ClassKind::Enum || seen.contains(id) {
                     return true;
                 }
-                if c.kind != ClassKind::Class {
+                // Equal values, as its `EQUALS` says, could hash differently by fields
+                // (DESIGN §6.7).
+                if c.kind != ClassKind::Class
+                    || c.methods.iter().any(|m| m.op == Some(OpKind::Equals))
+                {
                     return false;
                 }
                 seen.push(*id);
@@ -3288,7 +3297,7 @@ impl<'p, 'a> Checker<'p, 'a> {
                 }
                 Ty::bool()
             }
-            E::Unary { op, expr } => self.unary(*op, expr, want),
+            E::Unary { op, expr } => self.unary(*op, expr, want, e.span, consumed),
             E::StatusRead { expr: x, deep } => {
                 // Anything that can fail can be read (DESIGN §7.6); a name or a literal can't.
                 if matches!(
@@ -4193,6 +4202,53 @@ impl<'p, 'a> Checker<'p, 'a> {
                 );
                 let bits = matches!(op, AssignOp::And | AssignOp::Or | AssignOp::Xor);
                 let shift = matches!(op, AssignOp::Shl | AssignOp::Shr);
+                // `a += b` on a class is `a = a + b`, with the method declaring `+` (DESIGN §6.7).
+                if self.class_operand(&to).is_some() {
+                    let kind = match op {
+                        AssignOp::Add => Some(OpKind::Add),
+                        AssignOp::Sub => Some(OpKind::Subtract),
+                        AssignOp::Mul => Some(OpKind::Multiply),
+                        AssignOp::Div => Some(OpKind::Divide),
+                        AssignOp::Rem => Some(OpKind::Remainder),
+                        _ => None,
+                    };
+                    let Some(kind) = kind else {
+                        self.err(span, format!("`{}=` is for numbers only: a class declares `+=`, `-=`, `*=`, `/=` and `%=` through its operators (DESIGN §6.7)", bop));
+                        return to;
+                    };
+                    if !simple_place(target) {
+                        self.err_help(
+                            target.span,
+                            format!("`{}=` on a class needs a target that's only names, fields and indexes by names or numbers", bop),
+                            format!("it means `t = t {} v`, which would compute the target twice; write that, with the target in a local first (DESIGN §6.7)", bop),
+                        );
+                        return to;
+                    }
+                    if let Some(t) =
+                        self.operator(kind, target, &to, Some((value, &vt)), span, consumed)
+                    {
+                        if !matches!(t, Ty::Unknown) && t.unref() != to.unref() {
+                            self.err(
+                                span,
+                                format!(
+                                    "`{}=` gives a `{}` back to a `{}`: the method declaring `{}` returns another type",
+                                    bop,
+                                    self.show(&t),
+                                    self.show(&to),
+                                    bop
+                                ),
+                            );
+                        }
+                        let (target, capture) = (target.clone(), capture.cloned());
+                        self.wrap_operator(span, move |call| E::Assign {
+                            op: AssignOp::Assign,
+                            target: Box::new(target),
+                            capture,
+                            value: Box::new(call),
+                        });
+                    }
+                    return to;
+                }
                 match to.unref() {
                     Ty::Unknown => {}
                     Ty::Prim(Prim::Bool) if bits => {
@@ -4236,7 +4292,14 @@ impl<'p, 'a> Checker<'p, 'a> {
         }
     }
 
-    fn unary(&mut self, op: UnaryOp, x: &Expr, want: Option<&Ty>) -> Ty {
+    fn unary(
+        &mut self,
+        op: UnaryOp,
+        x: &Expr,
+        want: Option<&Ty>,
+        span: Span,
+        consumed: bool,
+    ) -> Ty {
         match op {
             UnaryOp::Not => {
                 self.cond(x);
@@ -4270,6 +4333,11 @@ impl<'p, 'a> Checker<'p, 'a> {
             }
             UnaryOp::Plus | UnaryOp::Neg => {
                 let t = self.expr(x, want);
+                if op == UnaryOp::Neg
+                    && let Some(r) = self.operator(OpKind::Negate, x, &t, None, span, consumed)
+                {
+                    return r;
+                }
                 match t.unref() {
                     Ty::IntLit { value, is_char } => Ty::IntLit {
                         value: if op == UnaryOp::Neg {
@@ -4513,6 +4581,21 @@ impl<'p, 'a> Checker<'p, 'a> {
             Eq | Ne | Lt | Gt | Le | Ge => {
                 let a = self.expr(l, None);
                 let b = self.expr(r, None);
+                if matches!(op, Eq | Ne)
+                    && !matches!(a.unref(), Ty::Null)
+                    && !matches!(b.unref(), Ty::Null)
+                    && self.declares(OpKind::Equals, &a, &b)
+                    && let Some(t) =
+                        self.operator(OpKind::Equals, l, &a, Some((r, &b)), span, consumed)
+                {
+                    if op == Ne {
+                        self.wrap_operator(span, |call| E::Unary {
+                            op: UnaryOp::Not,
+                            expr: Box::new(call),
+                        });
+                    }
+                    return t;
+                }
                 let ordering = !matches!(op, Eq | Ne);
                 if let Err(m) = self.comparable(&a, &b, ordering) {
                     self.err(span, m);
@@ -4637,6 +4720,24 @@ impl<'p, 'a> Checker<'p, 'a> {
             _ => {
                 let a = self.expr(l, None);
                 let b = self.expr(r, None);
+                if let Some(kind) = OpKind::of_binary(op)
+                    && let Some(t) = self.operator(kind, l, &a, Some((r, &b)), span, consumed)
+                {
+                    return t;
+                }
+                if (self.class_operand(&a).is_some() || self.class_operand(&b).is_some())
+                    && matches!(
+                        op,
+                        CheckAdd | CheckSub | CheckMul | SatAdd | SatSub | SatMul
+                    )
+                {
+                    self.err_help(
+                        span,
+                        format!("`{}` is for numbers only", op_text(op)),
+                        "a class declares `+`, `-` and the others, and their `#`, `|` and `%` forms are about a fixed width overflowing (DESIGN §6.7)",
+                    );
+                    return Ty::Unknown;
+                }
                 if matches!(op, Div | Rem) && matches!(b.unref(), Ty::IntLit { value: Some(0), .. })
                 {
                     self.err(r.span, "this divides by zero, which stops the program");
@@ -4644,6 +4745,231 @@ impl<'p, 'a> Checker<'p, 'a> {
                 self.arith(op, &a, &b, span)
             }
         }
+    }
+
+    /// A class an operand is, which may declare operators: not an enum or an interface.
+    fn class_operand(&self, t: &Ty) -> Option<(ClassId, Vec<Ty>)> {
+        match t.unref() {
+            Ty::Class(c, args) if self.prog.classes[*c].kind == ClassKind::Class => {
+                Some((*c, args.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether an operand's class declares the operator.
+    fn declares(&self, op: OpKind, a: &Ty, b: &Ty) -> bool {
+        [a, b].iter().any(|t| {
+            self.class_operand(t).is_some_and(|(c, _)| {
+                self.prog.classes[c]
+                    .methods
+                    .iter()
+                    .any(|m| m.op == Some(op))
+            })
+        })
+    }
+
+    /// `a op b`, or `-a` for `r` None, as a call of a method declaring the operator, when an
+    /// operand is a class (DESIGN §6.7); None when none is. The left operand's methods are
+    /// tried first, its operand the right one, then the `static` ones of either class, their
+    /// operands both. The call is recorded at `span`, so the passes after see a call.
+    fn operator(
+        &mut self,
+        op: OpKind,
+        l: &Expr,
+        a: &Ty,
+        r: Option<(&Expr, &Ty)>,
+        span: Span,
+        consumed: bool,
+    ) -> Option<Ty> {
+        let lc = self.class_operand(a);
+        let rc = r.and_then(|(_, b)| self.class_operand(b));
+        if lc.is_none() && rc.is_none() {
+            return None;
+        }
+        let what = format!("`{}`", op.symbol());
+        let prog = self.prog;
+        if let Some((c, cargs)) = &lc {
+            let ms: Vec<&MethodInfo> = prog.classes[*c]
+                .methods
+                .iter()
+                .filter(|m| m.op == Some(op) && !m.is_static)
+                .collect();
+            let sigs = self.method_sigs(*c, cargs, &ms);
+            let tys: Vec<Option<Ty>> = r.iter().map(|(_, b)| Some((*b).clone())).collect();
+            if self.fits_any(&sigs, &tys) {
+                let exprs: Vec<Option<&Expr>> = r.iter().map(|(e, _)| Some(*e)).collect();
+                let spans: Vec<Span> = r.iter().map(|(e, _)| e.span).collect();
+                let t = self.choose(&what, sigs, false, tys, exprs, spans, span, consumed);
+                self.desugar(l, r.map(|(e, _)| e), span);
+                return Some(t);
+            }
+        }
+        if let Some((re, b)) = r {
+            let mut sigs = Vec::new();
+            for (k, side) in [&lc, &rc].iter().enumerate() {
+                if let Some((c, cargs)) = side {
+                    if k == 1 && lc.as_ref().is_some_and(|(lcid, _)| lcid == c) {
+                        continue;
+                    }
+                    let ms: Vec<&MethodInfo> = prog.classes[*c]
+                        .methods
+                        .iter()
+                        .filter(|m| m.op == Some(op) && m.is_static)
+                        .collect();
+                    sigs.extend(self.method_sigs(*c, cargs, &ms));
+                }
+            }
+            let tys = vec![Some(a.clone()), Some(b.clone())];
+            if self.fits_any(&sigs, &tys) {
+                let t = self.choose(
+                    &what,
+                    sigs,
+                    false,
+                    tys,
+                    vec![Some(l), Some(re)],
+                    vec![l.span, re.span],
+                    span,
+                    consumed,
+                );
+                self.desugar(l, Some(re), span);
+                return Some(t);
+            }
+        }
+        // Nothing fits: say what each class declares for it.
+        let mut declared = Vec::new();
+        for (c, _) in [&lc, &rc].into_iter().flatten() {
+            for m in &prog.classes[*c].methods {
+                if m.op == Some(op) {
+                    let ps: Vec<String> = m.params.iter().map(|p| self.show(p)).collect();
+                    let sig = format!(
+                        "{}{}({})",
+                        if m.is_static { "static " } else { "" },
+                        m.name,
+                        ps.join(", ")
+                    );
+                    if !declared.contains(&sig) {
+                        declared.push(sig);
+                    }
+                }
+            }
+        }
+        let shown = match r {
+            Some((_, b)) => format!("{} {} {}", self.show(a), op.symbol(), self.show(b)),
+            None => format!("{}{}", op.symbol(), self.show(a)),
+        };
+        let help = if lc.is_none()
+            && let Some((c, _)) = &rc
+        {
+            let class = &prog.classes[*c].name;
+            let left = match a.unref() {
+                Ty::IntLit { .. } => "i64".to_string(),
+                Ty::FloatLit => "f64".to_string(),
+                t => self.show(t),
+            };
+            format!(
+                "with `{}` on the left, `{}` needs a `static` method taking both: `overload(operators.{}) static {} name({} a, {} b)`{}",
+                left,
+                op.symbol(),
+                op.name(),
+                class,
+                left,
+                class,
+                if declared.is_empty() {
+                    String::new()
+                } else {
+                    format!("; it's declared as {}", declared.join(", "))
+                }
+            )
+        } else if declared.is_empty() {
+            let class = lc
+                .or(rc)
+                .map(|(c, _)| prog.classes[c].name.clone())
+                .unwrap_or_default();
+            format!(
+                "`{}` declares no `{}`; a class declares one with `overload(operators.{})` on a method (DESIGN §6.7)",
+                class,
+                op.symbol(),
+                op.name()
+            )
+        } else {
+            format!("`{}` is declared as {}", op.symbol(), declared.join(", "))
+        };
+        self.err_help(span, format!("no `{}` takes {}", op.symbol(), shown), help);
+        Some(Ty::Unknown)
+    }
+
+    /// The call an operator chose, at `span`, recorded as an expression for the passes after
+    /// the checker: `l.name(r)`, or `name(l, r)` for a `static` method. Its callee's span is
+    /// the operator's own, between the operands, which no expression has.
+    fn desugar(&mut self, l: &Expr, r: Option<&Expr>, span: Span) {
+        let Some(CallFact {
+            origin: Origin::Method(c, i),
+            ..
+        }) = self.facts.calls.get(&key(span))
+        else {
+            return;
+        };
+        let m = &self.prog.classes[*c].methods[*i];
+        let at = match r {
+            Some(r) => Span {
+                start: l.span.end,
+                end: r.span.start,
+            },
+            None => Span {
+                start: span.start,
+                end: l.span.start,
+            },
+        };
+        let name = ast::Ident {
+            name: m.name.clone(),
+            span: at,
+        };
+        let arg = |e: &Expr| ast::Arg {
+            marked: false,
+            expr: e.clone(),
+        };
+        let (callee, args) = if m.is_static {
+            let both = std::iter::once(l).chain(r).map(arg).collect();
+            (E::Ident(name.name), both)
+        } else {
+            let recv = E::Member {
+                expr: Box::new(l.clone()),
+                name,
+            };
+            (recv, r.into_iter().map(arg).collect())
+        };
+        let call = Expr {
+            kind: E::Call {
+                callee: Box::new(Expr {
+                    kind: callee,
+                    span: at,
+                }),
+                args,
+            },
+            span,
+        };
+        self.facts.operators.insert(key(span), call);
+    }
+
+    /// Wraps the call an operator recorded at `span`: `!a.equals(b)` for `!=`, and
+    /// `a = a.add(b)` for `+=`.
+    fn wrap_operator(&mut self, span: Span, wrap: impl FnOnce(Expr) -> E) {
+        if let Some(call) = self.facts.operators.remove(&key(span)) {
+            let kind = wrap(call);
+            self.facts.operators.insert(key(span), Expr { kind, span });
+        }
+    }
+
+    /// Whether a candidate takes these argument types.
+    fn fits_any(&self, sigs: &[Sig], tys: &[Option<Ty>]) -> bool {
+        sigs.iter().any(|s| {
+            s.params.len() == tys.len()
+                && s.params
+                    .iter()
+                    .zip(tys)
+                    .all(|(p, t)| t.as_ref().is_none_or(|t| self.rank(t, p).is_some()))
+        })
     }
 
     /// The type of an arithmetic or bitwise operation on two numbers (DESIGN §9.2).
@@ -6410,6 +6736,25 @@ impl<'p, 'a> Checker<'p, 'a> {
             exprs.push(Some(&a.expr));
             spans.push(a.expr.span);
         }
+        self.choose(what, cands, has_recv, tys, exprs, spans, span, consumed)
+    }
+
+    /// What a call chooses among its candidates for its arguments, evaluated already: their
+    /// types, `None` for one its parameter types, their expressions and their places
+    /// (DESIGN §6.5). The chosen one is recorded for the call at `span`, and its result is
+    /// the call's type.
+    #[allow(clippy::too_many_arguments)]
+    fn choose(
+        &mut self,
+        what: &str,
+        cands: Vec<Sig>,
+        has_recv: bool,
+        tys: Vec<Option<Ty>>,
+        exprs: Vec<Option<&Expr>>,
+        spans: Vec<Span>,
+        span: Span,
+        consumed: bool,
+    ) -> Ty {
         let n = tys.len();
         let arity: Vec<&Sig> = cands.iter().filter(|c| c.params.len() == n).collect();
         let mut fits: Vec<(Sig, Vec<Rank>, bool)> = Vec::new();
@@ -7705,6 +8050,34 @@ pub(crate) fn article(shown: &str) -> &'static str {
         (Some('u'), Some(d)) if d.is_ascii_digit() => "a",
         (Some(c), _) if "aeiouAEIOU".contains(c) => "an",
         _ => "a",
+    }
+}
+
+/// Whether an expression has a form a class's operator can take, so the checker may have
+/// recorded it as a call in `Facts::operators` (DESIGN §6.7).
+pub fn may_be_operator(e: &Expr) -> bool {
+    use ast::BinOp::*;
+    match &e.kind {
+        E::Binary { op, .. } => matches!(op, Add | Sub | Mul | Div | Rem | Eq | Ne),
+        E::Unary { op, .. } => *op == UnaryOp::Neg,
+        E::Assign { op, .. } => matches!(
+            op,
+            AssignOp::Add | AssignOp::Sub | AssignOp::Mul | AssignOp::Div | AssignOp::Rem
+        ),
+        _ => false,
+    }
+}
+
+/// A place computing it again computes the same, with no call: `a`, `a.b`, `a[i]`, `a[2]`.
+fn simple_place(e: &Expr) -> bool {
+    match &e.kind {
+        E::Ident(_) | E::This => true,
+        E::Paren(x) => simple_place(x),
+        E::Member { expr, .. } => simple_place(expr),
+        E::Index { expr, index, .. } => {
+            simple_place(expr) && matches!(index.kind, E::Ident(_) | E::Int { .. })
+        }
+        _ => false,
     }
 }
 

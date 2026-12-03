@@ -4,7 +4,7 @@ Zinkite's classes look like Java's, but they are values: a class is exactly its 
 stored where it is declared, and `=` copies it. There is no inheritance, no heap and no
 destructor. This chapter covers classes and their constructors, visibility, `mut` methods,
 `final` fields, static members and constants, interfaces, enums, generics and their bounds,
-`packed` classes, and cleanup with `defer`. Where class values are stored, and what references to them may do, is in
+`packed` classes, cleanup with `defer`, overloading, and the operators a class declares. Where class values are stored, and what references to them may do, is in
 [Memory and references](05-memory.md). The reasons behind each decision are in
 [DESIGN §6](../DESIGN.md#6-classes-and-interfaces) and [§10](../DESIGN.md#10-generics).
 
@@ -1473,3 +1473,100 @@ count=3
 - **Static types decide**: a `Shape&` argument calls the `Shape&` overload even when it
   refers to a `Circle`. Dynamic dispatch comes only from interface methods.
 - **Interfaces can declare overloads**, and a class implements each one.
+
+## Operators a class declares
+
+A method marked `overload(operators.ADD)` is also `+` on its class, so a vector, a fraction
+or a sum of money reads like a number. The method keeps its name, and can still be called by
+it.
+
+```java
+class Vec2 {
+    f64 x;
+    f64 y;
+
+    overload(operators.ADD) Vec2 plus(Vec2 o) { return new Vec2(x + o.x, y + o.y); }
+    overload(operators.SUBTRACT) Vec2 minus(Vec2 o) { return new Vec2(x - o.x, y - o.y); }
+    overload(operators.NEGATE) Vec2 negate() { return new Vec2(-x, -y); }
+    overload(operators.MULTIPLY) Vec2 times(f64 k) { return new Vec2(x * k, y * k); }
+    overload(operators.MULTIPLY) static Vec2 times(f64 k, Vec2 v) { return v.times(k); }
+    overload(operators.EQUALS) bool same(Vec2 o) { return x == o.x && y == o.y; }
+    overload(operators.DIVIDE) Vec2 over(f64 k) {
+        if (k == 0) {
+            return #status.INVALID this;
+        }
+        return new Vec2(x / k, y / k);
+    }
+}
+
+void main() {
+    Vec2 pos = new Vec2(1, 2);
+    Vec2 vel = new Vec2(0.5, -1);
+    Vec2 next = pos + vel * 2;
+    println("${next.x} ${next.y}");
+    Vec2 back = 2 * -vel;
+    println("${back.x} ${back.y}");
+    next -= pos;
+    println("${next == vel * 2} ${next != pos}");
+    Vec2 v @err = pos / 0;
+    println("${err == status.INVALID}");
+    println("${pos.plus(vel).x}");
+}
+```
+
+```output
+2.0 0.0
+-1.0 2.0
+true true
+true
+1.5
+```
+
+| `operators.` | Operator | Declared as |
+|---|---|---|
+| `ADD` | `a + b` | a method with one parameter, the right operand; or a `static` one with two |
+| `SUBTRACT` | `a - b` | the same |
+| `MULTIPLY` | `a * b` | the same |
+| `DIVIDE` | `a / b` | the same |
+| `REMAINDER` | `a % b` | the same |
+| `NEGATE` | `-a` | a method with no parameter |
+| `EQUALS` | `a == b`, and `a != b` as its negation | a method with one parameter of the class, returning `bool` |
+
+- **Only these.** No `<<`, `[]`, `()` or new operators, and each keeps its arithmetic
+  meaning. Ordering is `implements ordered` (above), and `+#`, `+|` and `+%` are numbers'
+  only.
+- **Several methods may declare one operator**, chosen by the arguments as overloads are, so
+  `v * 2` and `v * m` can call different methods, and an integer literal fits a number
+  parameter.
+- **A `static` one puts another type on the left**: `2 * -vel` above. Without it, `2 * v`
+  is an error that says what to declare.
+- **`a += b` is `a = a + b`**, for `-=`, `*=`, `/=` and `%=` too, on a target that's only
+  names, fields and indexes by names or numbers: `xs[next()] += v` would call `next` twice,
+  and is an error.
+- **A status is a call's**: `@(a / b)` reads a failing `DIVIDE`, and a failure nothing reads
+  stops the program.
+- **The method** is a plain class's, not `mut`, not generic, takes values and returns one.
+- **`EQUALS` replaces comparing fields**, so a class declaring it can't be a `hashmap` key
+  or a `hashset` element.
+
+A class with no `-` for it is an error that says how to declare one:
+
+```java
+class Money {
+    i64 cents;
+    overload(operators.ADD) Money plus(Money o) { return new Money(cents + o.cents); }
+}
+
+void main() {
+    Money m = new Money(5);
+    Money owed = -m;
+}
+```
+
+```error
+example.zn:8:18: error: no `-` takes -Money
+help: `Money` declares no `-`; a class declares one with `overload(operators.NEGATE)` on a method (DESIGN §6.7)
+```
+
+The rules and the reasons for them are in
+[DESIGN §6.7](../DESIGN.md#67-operators-a-class-declares-decided-2026-12-02).

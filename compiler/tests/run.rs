@@ -9086,3 +9086,176 @@ fn integer_math_of_combinatorics_primes_and_rounding_division() {
          RANGE RANGE RANGE RANGE DOMAIN INVALID INVALID\n"
     );
 }
+
+const VEC3: &str = "\
+class Vec3 {
+    f32 x;
+    f32 y;
+    f32 z;
+
+    overload(operators.ADD) Vec3 add(Vec3 o) { return new Vec3(x + o.x, y + o.y, z + o.z); }
+    overload(operators.SUBTRACT) Vec3 sub(Vec3 o) { return new Vec3(x - o.x, y - o.y, z - o.z); }
+    overload(operators.NEGATE) Vec3 negate() { return new Vec3(-x, -y, -z); }
+    overload(operators.MULTIPLY) Vec3 scale(f32 k) { return new Vec3(x * k, y * k, z * k); }
+    overload(operators.MULTIPLY) static Vec3 scaled(f32 k, Vec3 v) { return v.scale(k); }
+    overload(operators.EQUALS) bool same(Vec3 o) { return x == o.x && y == o.y && z == o.z; }
+    overload(operators.DIVIDE) Vec3 div(f32 k) {
+        if (k == 0) {
+            return #status.INVALID this;
+        }
+        return new Vec3(x / k, y / k, z / k);
+    }
+    void show() { println(\"(${x}, ${y}, ${z})\"); }
+}
+";
+
+#[test]
+fn operators_a_class_declares_are_its_methods() {
+    let main = r#"
+void main() {
+    Vec3 pos = new Vec3(1, 2, 3);
+    Vec3 vel = new Vec3(0.5, 0, -1);
+    f32 dt = 2;
+    Vec3 p = pos + vel * dt;
+    p.show();
+    Vec3 q = 2.0 * -p;
+    q.show();
+    (pos - vel).show();
+    println("${pos == new Vec3(1, 2, 3)} ${pos != new Vec3(1, 2, 3)} ${pos == vel} ${pos != vel}");
+    Vec3 acc = new Vec3(0, 0, 0);
+    for (i64 i = 0; i < 3; i++) {
+        acc += pos;
+    }
+    acc -= vel;
+    acc *= 2;
+    acc.show();
+    pos.add(vel).show();
+    u8 st = @(pos / 0);
+    println("${st == status.INVALID}");
+    Vec3 h @err = pos / 2;
+    println("${err}");
+    h.show();
+}
+"#;
+    prints(
+        &format!("{}{}", VEC3, main),
+        "(2.0, 2.0, 1.0)\n(-4.0, -4.0, -2.0)\n(0.5, 2.0, 4.0)\ntrue false false true\n\
+         (5.0, 12.0, 20.0)\n(1.5, 2.0, 2.0)\ntrue\n0\n(0.5, 1.0, 1.5)\n",
+    );
+}
+
+#[test]
+fn operators_take_literals_statuses_generics_and_indexed_targets() {
+    prints(
+        r#"
+class Money {
+    i64 cents;
+    overload(operators.ADD) Money plus(Money o) { return new Money(cents + o.cents); }
+    overload(operators.ADD) Money plusCents(i64 c) { return new Money(cents + c); }
+    overload(operators.MULTIPLY) Money times(i64 k) { return new Money(cents * k); }
+    overload(operators.REMAINDER) i64 rem(i64 k) { return cents % k; }
+    overload(operators.DIVIDE) Money split(i64 k) {
+        if (k <= 0) {
+            return #status.INVALID new Money(0);
+        }
+        return new Money(cents / k);
+    }
+}
+
+class Tagged<T> {
+    T tag;
+    i64 n;
+    overload(operators.ADD) Tagged<T> add(Tagged<T> o) { return new Tagged<T>(tag, n + o.n); }
+    overload(operators.NEGATE) Tagged<T> neg() { return new Tagged<T>(tag, -n); }
+}
+
+i64 overload(i64 x) { return x * 10; }
+
+Money total(Money a, Money b) {
+    return a + b * 2;
+}
+
+Money halve(Money m) {
+    return ## (m / 2);
+}
+
+void main() {
+    Money m = new Money(150);
+    println("${(m + 1).cents} ${(m + m).cents} ${(m * 3).cents} ${m % 7}");
+    println("${total(m, new Money(5)).cents} ${halve(m).cents}");
+    Tagged<string> t = new Tagged<string>("a", 4);
+    Tagged<string> u = -(t + t);
+    println("${u.tag} ${u.n}");
+    i64 operators = 2;
+    println("${overload(4)} ${overload(operators)}");
+    Money bad @err = m / 0;
+    println("${err == status.INVALID} ${bad.cents}");
+    Money[..>] wallet = [];
+    wallet +> m;
+    wallet[0] += m;
+    wallet[0] *= 2;
+    println("${wallet[0].cents}");
+}
+"#,
+        "151 300 450 3\n160 75\na -8\n40 20\ntrue 0\n600\n",
+    );
+}
+
+#[test]
+fn an_operator_failing_with_nothing_reading_it_stops_the_program() {
+    let r = run(
+        &format!(
+            "{}{}",
+            VEC3,
+            "void main() {\n    Vec3 v = new Vec3(1, 1, 1);\n    Vec3 w = v / 0;\n    w.show();\n}\n"
+        ),
+        &[],
+    );
+    assert_eq!(r.stdout, "");
+    assert_ne!(r.code, 0);
+    assert!(
+        r.stderr
+            .contains("`div` failed with INVALID, and nothing read its status"),
+        "{}",
+        r.stderr
+    );
+}
+
+/// A method called on a value that isn't a place, a call's result or an operator's, reads
+/// storage that lasts the statement: it was a compound literal in a statement expression,
+/// whose storage ended before the call read it.
+#[test]
+fn a_method_called_on_a_temporary_reads_live_storage() {
+    let main = r#"
+Vec3 make() { return new Vec3(1, 2, 3); }
+
+void main() {
+    Vec3 a = new Vec3(1, 2, 3);
+    Vec3 b = new Vec3(0.5, 0.5, 0.5);
+    a.sub(b).show();
+    make().show();
+    (a - b).show();
+    (-(a + b)).show();
+    for (i64 i = 0; i < 2; i++) {
+        (a * 2 - b).show();
+    }
+}
+"#;
+    let Some(exe) = build_with(
+        &format!("{}{}", VEC3, main),
+        "temporary_receivers",
+        &["-fsanitize=address,undefined", "-fno-sanitize-recover=all"],
+    ) else {
+        eprintln!("cc can't build with ASan here; skipped");
+        return;
+    };
+    let r = exec(&exe, &[]);
+    assert_eq!(
+        (r.stdout.as_str(), r.stderr.as_str(), r.code),
+        (
+            "(0.5, 1.5, 2.5)\n(1.0, 2.0, 3.0)\n(0.5, 1.5, 2.5)\n(-1.5, -2.5, -3.5)\n(1.5, 3.5, 5.5)\n(1.5, 3.5, 5.5)\n",
+            "",
+            0
+        )
+    );
+}
